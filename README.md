@@ -1163,3 +1163,25 @@ Open **Content pages** (`/content`). Place a content JSON file and its media ben
 choose 320, 375, 768 or 1280 CSS px. The server renders the same file map as `render-page` in the
 existing scrollable preview canvases. Forms, comparison and resource loading require no
 JavaScript. Private content stays in the workspace; no capture or network fetch is performed.
+
+### Adaptive two-language export
+
+For a standalone content page that should use one design language on compact screens
+and another on wider screens, export both in one portable bundle:
+
+```sh
+python -m kinbase_design render-adaptive --compact harbor --wide lantern --wide-from 768 \
+  --content examples/content/collection.json --out /tmp/adaptive-page
+```
+
+Open `/tmp/adaptive-page/index.html` in a modern browser. The same semantic HTML and
+content assets are shared; CSS range media conditions select one complete language
+below 768 CSS pixels and the other at or above 768. No JavaScript, device detection,
+network fetch, or duplicated content is required. Both languages must use the same
+content vocabulary and produce byte-identical content and hooks. Styles and their
+licensed assets are packaged in separate directories and attribution is preserved.
+Use an empty output directory; the command will not overwrite existing files.
+The `adaptive.json` manifest carries exact input language versions and output file
+digests. Successful export establishes structural portability, **not** viewport
+visual acceptance; rendered checks are reported as unchecked. This is a separate
+standalone content export, not a hosted deployment.

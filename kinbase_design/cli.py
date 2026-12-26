@@ -101,6 +101,12 @@ def parser():
     page.add_argument('language_id')
     page.add_argument('--content', required=True)
     page.add_argument('--out', required=True)
+    adaptive = commands.add_parser('render-adaptive', parents=[common])
+    adaptive.add_argument('--compact', required=True)
+    adaptive.add_argument('--wide', required=True)
+    adaptive.add_argument('--wide-from', required=True, type=int)
+    adaptive.add_argument('--content', required=True)
+    adaptive.add_argument('--out', required=True)
     hooks = commands.add_parser('hooks', parents=[common])
     hooks.add_argument('--vocabulary')
     factory = commands.add_parser('factory-task', parents=[common])
@@ -186,6 +192,11 @@ def main(argv=None):
         elif args.command == 'render-page':
             from .content import render_page
             result = render_page(library,args.language_id,args.content,args.out)
+            output(result)
+            return 0 if result['validated'] else 1
+        elif args.command == 'render-adaptive':
+            from .content.adaptive import render_adaptive
+            result = render_adaptive(library, args.compact, args.wide, args.wide_from, args.content, args.out)
             output(result)
             return 0 if result['validated'] else 1
         elif args.command == 'map-sections':
