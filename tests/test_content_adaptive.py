@@ -16,6 +16,7 @@ def test_adaptive_bundle_reuses_semantics_and_complete_local_styles(content_libr
     result = cli("render-adaptive", "--compact", "harbor", "--wide", "lantern",
                  "--wide-from", 768, "--content", source, "--out", out)
     assert result["validated"] is True and result["rendered_check"] == "unchecked"
+    assert stat.S_IMODE(out.stat().st_mode) == 0o700
     assert (out / "index.html").read_bytes() == (tmp_path / "h/index.html").read_bytes()
     assert (out / "index.html").read_bytes() == (tmp_path / "l/index.html").read_bytes()
     assert (out / "language.css").read_text().split('\n',1)[1] == (
@@ -66,7 +67,7 @@ def test_three_band_private_output_and_archived_snapshots(content_library, tmp_p
     assert '(width >= 1440px)' in (out / "language.css").read_text()
     assert_portable(out)
     manifest = json.loads((out / "adaptive.json").read_text())
-    assert manifest["builder"]["version"] 
+    assert manifest["builder"]["version"]
     for entry in manifest["languages"].values():
         assert (content_library.path(entry["id"]).parent / "versions" / (entry["version"] + ".json")).is_file()
 

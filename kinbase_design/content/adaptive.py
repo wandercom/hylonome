@@ -112,7 +112,7 @@ def _render_bands(library, bands, content, out):
         staging.chmod(stat.S_IMODE(existing.st_mode) if existing else 0o700)
         if root.exists():
             now = root.stat()
-            if existing is None or (existing.st_dev, existing.st_ino) != (now.st_dev, now.st_ino):
+            if existing is None or (existing.st_dev, existing.st_ino, existing.st_mode) != (now.st_dev, now.st_ino, now.st_mode):
                 raise ValueError('Adaptive bundle destination changed during export')
         elif existing is not None:
             raise ValueError('Adaptive bundle destination changed during export')
