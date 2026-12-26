@@ -1185,3 +1185,13 @@ The `adaptive.json` manifest carries exact input language versions and output fi
 digests. Successful export establishes structural portability, **not** viewport
 visual acceptance; rendered checks are reported as unchecked. This is a separate
 standalone content export, not a hosted deployment.
+
+For more than two device bands, repeat `--band MIN:LANGUAGE` in increasing
+order (2–8 distinct languages). Start at zero; later boundaries are 320–2560
+CSS pixels. For example, a library containing `compact`, `tablet` and
+`desktop` could use `--band 0:compact --band 768:tablet --band 1440:desktop`.
+Only one media range matches any width. The manifest includes the selected
+ranges, runtime identity and immutable archived language versions. Newly
+created bundles default to private directory permissions; an existing empty
+directory retains its mode. The standalone export does not validate actual
+browser layouts or content priority.
