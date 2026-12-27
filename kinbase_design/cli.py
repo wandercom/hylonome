@@ -102,9 +102,10 @@ def parser():
     page.add_argument('--content', required=True)
     page.add_argument('--out', required=True)
     adaptive = commands.add_parser('render-adaptive', parents=[common])
-    adaptive.add_argument('--compact', required=True)
-    adaptive.add_argument('--wide', required=True)
-    adaptive.add_argument('--wide-from', required=True, type=int)
+    adaptive.add_argument('--compact')
+    adaptive.add_argument('--wide')
+    adaptive.add_argument('--wide-from', type=int)
+    adaptive.add_argument('--band', action='append', help='MIN:LANGUAGE; repeat in ascending order')
     adaptive.add_argument('--content', required=True)
     adaptive.add_argument('--out', required=True)
     hooks = commands.add_parser('hooks', parents=[common])
@@ -195,8 +196,15 @@ def main(argv=None):
             output(result)
             return 0 if result['validated'] else 1
         elif args.command == 'render-adaptive':
-            from .content.adaptive import render_adaptive
-            result = render_adaptive(library, args.compact, args.wide, args.wide_from, args.content, args.out)
+            from .content.adaptive import render_adaptive, render_adaptive_bands
+            if args.band:
+                if any(value is not None for value in (args.compact,args.wide,args.wide_from)):
+                    raise ValueError('Choose either --band or compact/wide options')
+                result = render_adaptive_bands(library, args.band, args.content, args.out)
+            else:
+                if any(value is None for value in (args.compact,args.wide,args.wide_from)):
+                    raise ValueError('Specify --compact, --wide and --wide-from, or repeat --band')
+                result = render_adaptive(library, args.compact, args.wide, args.wide_from, args.content, args.out)
             output(result)
             return 0 if result['validated'] else 1
         elif args.command == 'map-sections':
