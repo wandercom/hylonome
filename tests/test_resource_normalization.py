@@ -50,6 +50,15 @@ class ResourceNormalization(unittest.TestCase):
         self.assertEqual(resource('url("file://assets/icons/ui.svg"), url("file://server/tmp/assets/b.svg")'),
                          'url("file://assets/icons/ui.svg"), url("assets/b.svg")')
 
+    def test_normalize_outer_preview_path_not_file_uri_in_query(self):
+        suffix = "?source=file:///tmp/example.svg"
+        for path in ("http://localhost/preview/assets/icon.svg", "/tmp/work/preview/assets/icon.svg"):
+            self.assertEqual(resource(path + suffix), "assets/icon.svg" + suffix)
+        self.assertEqual(resource("file://assets/icons/ui.svg" + suffix), "file://assets/icons/ui.svg" + suffix)
+        self.assertEqual(resource("file://server/tmp/assets/icon.svg" + suffix), "assets/icon.svg" + suffix)
+        self.assertEqual(resource("https://example.test/images/icon.svg?hint=/preview/assets/demo"),
+                         "https://example.test/images/icon.svg?hint=/preview/assets/demo")
+
     def test_non_preview_paths_keep_identity(self):
         for value in (None, 5, "none", "assets/icon.svg", "https://example.test/images/photo.png"):
             self.assertEqual(resource(value), value)

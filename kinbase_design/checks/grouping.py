@@ -18,21 +18,28 @@ def _resource_run(token: str) -> str:
     """Normalize one URL/path token without retrying at each character."""
     if token[0] in "\"'" or token.lower().startswith("data:"):
         return token
-    index = token.find("file://")
-    if index >= 0:
+    # Determine the outer path before looking for resource markers.
+    # Query and fragment text can itself contain a URL or path.
+    end = len(token)
+    for delimiter in ("?", "#"):
+        index = token.find(delimiter)
+        if index >= 0:
+            end = min(end, index)
+    path, suffix = token[:end], token[end:]
+    if path.startswith("file://"):
         # The authority is not a filesystem directory. Search only after
         # its first path separator (also handles an empty local authority).
-        path_start = token.find("/", index + len("file://"))
+        path_start = path.find("/", len("file://"))
         if path_start >= 0:
-            _, separator, name = token[path_start:].rpartition("/assets/")
+            _, separator, name = path[path_start:].rpartition("/assets/")
             if separator:
-                return token[:index] + "assets/" + name
+                return "assets/" + name + suffix
         return token
     # A worker preview URL may be HTTP or a bare path. Each search is
     # bounded by the token length; input without a preview path is unchanged.
-    _, separator, name = token.partition("/preview/assets/")
+    _, separator, name = path.partition("/preview/assets/")
     if separator:
-        return "assets/" + name
+        return "assets/" + name + suffix
     return token
 
 
