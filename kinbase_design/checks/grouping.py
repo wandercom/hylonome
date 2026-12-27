@@ -5,12 +5,18 @@ from copy import deepcopy
 from .math import effective_background
 
 
-_RESOURCE_RUN = re.compile(r"""[^\s"'()]+""")
+# Quoted data URLs are one unit even when their payload contains CSS
+# whitespace. Escaped characters remain part of the quote; the remaining
+# alternative scans ordinary delimiter-separated URL/path runs.
+_RESOURCE_RUN = re.compile(
+    r"""(?:"data:(?:\\[\s\S]|[^"\\])*+"|'data:(?:\\[\s\S]|[^'\\])*+'|[^\s"'()]+)""",
+    re.IGNORECASE,
+)
 
 
 def _resource_run(token: str) -> str:
     """Normalize one URL/path token without retrying at each character."""
-    if token.lower().startswith("data:"):
+    if token[0] in "\"'" or token.lower().startswith("data:"):
         return token
     if token.startswith("file://"):
         _, separator, name = token.rpartition("/assets/")
@@ -34,7 +40,7 @@ def resource(value):
     """Keep preview asset names, never a worker's temporary absolute URL."""
     if not isinstance(value, str):
         return value
-    # Scan each delimiter-separated run exactly once. Unlike an unanchored
+    # Scan each quoted data URL or delimiter-separated run once. Unlike an unanchored
     # wildcard search, no-match image data cannot trigger repeated rescans.
     return _RESOURCE_RUN.sub(lambda match: _resource_run(match.group()), value)
 

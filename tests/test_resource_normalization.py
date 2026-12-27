@@ -27,6 +27,16 @@ class ResourceNormalization(unittest.TestCase):
         )
         self.assertEqual(observation_context({"image": True, "imageURL": data}), {"asset": data})
 
+    def test_quoted_inline_description_with_spaces_preserves_adjacent_layers(self):
+        data = "data:image/svg+xml,%3Csvg%3E%3Cdesc%3E icon /preview/assets/pic.svg %3C/desc%3E%3C/svg%3E"
+        for quote in ('"', "'"):
+            inline = f"url({quote}{data}{quote})"
+            self.assertEqual(resource(inline), inline)
+            self.assertEqual(
+                resource(inline + ', url("/tmp/preview/assets/a.png")'),
+                inline + ', url("assets/a.png")',
+            )
+
     def test_non_preview_paths_keep_identity(self):
         for value in (None, 5, "none", "assets/icon.svg", "https://example.test/images/photo.png"):
             self.assertEqual(resource(value), value)
