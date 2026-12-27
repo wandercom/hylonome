@@ -35,6 +35,7 @@ def group_rendered(findings):
     remain explicit.
     """
     groups = {}
+    evidence_keys = {}
     for original in findings:
         finding = deepcopy(original)
         context = finding.pop('_context', None)
@@ -49,6 +50,7 @@ def group_rendered(findings):
             finding['occurrences'] = []
             finding['evidence'] = []
             groups[key] = finding
+            evidence_keys[key] = set()
         group = groups[key]
         # Reuse the group's observation only for the same source and exact
         # JSON value (Python equality would also equate True and 1).
@@ -60,7 +62,11 @@ def group_rendered(findings):
             del evidence['observed']
         if occurrence not in group['occurrences']:
             group['occurrences'].append(occurrence)
-        if evidence not in group['evidence']:
+        # Compare serialized JSON rather than Python's bool/int equality.
+        # Keep the first occurrence and preserve insertion order in the list.
+        evidence_key = json.dumps(evidence, sort_keys=True)
+        if evidence_key not in evidence_keys[key]:
+            evidence_keys[key].add(evidence_key)
             group['evidence'].append(evidence)
     for group in groups.values():
         if len(group['evidence']) == 1:

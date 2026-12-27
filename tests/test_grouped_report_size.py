@@ -52,6 +52,19 @@ class GroupedReportSize(unittest.TestCase):
             self.assertEqual(json.dumps(evidence["observed"], sort_keys=True),
                              json.dumps(source["observed"], sort_keys=True))
 
+    def test_equal_python_values_are_distinct_json_observations(self):
+        original = finding({"v": "original"}, 0)
+        variants = [finding({"v": True}, 1), finding({"v": 1}, 1),
+                    finding({"v": None}, 1), finding({"v": False}, 1),
+                    finding({"v": 0}, 1)]
+        result = group_rendered([original, *variants, *variants])[0]
+        self.assertEqual(len(result["evidence"]), 6)
+        self.assertNotIn("observed", result["evidence"][0])
+        self.assertEqual(
+            [json.dumps(e["observed"], sort_keys=True) for e in result["evidence"][1:]],
+            [json.dumps(v["observed"], sort_keys=True) for v in variants],
+        )
+
     def test_word_break_locations_and_single_evidence_still_preserved(self):
         item = finding({"v": 1}, 1, rule="word-break")
         other = finding({"v": 1}, 1, rule="word-break", width=320, screenshot="mobile.png")
