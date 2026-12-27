@@ -41,6 +41,15 @@ class ResourceNormalization(unittest.TestCase):
                 inline + ', url("assets/a.png")',
             )
 
+    def test_file_authority_is_not_an_asset_directory(self):
+        for value in ("file://assets/icons/ui.svg", "file://preview/assets.svg"):
+            self.assertEqual(resource(value), value)
+            self.assertEqual(observation_context({"image": True, "imageURL": value}), {"asset": value})
+        self.assertEqual(resource("file://server/tmp/assets/icon.svg"), "assets/icon.svg")
+        self.assertEqual(resource("file:///tmp/assets/icon.svg"), "assets/icon.svg")
+        self.assertEqual(resource('url("file://assets/icons/ui.svg"), url("file://server/tmp/assets/b.svg")'),
+                         'url("file://assets/icons/ui.svg"), url("assets/b.svg")')
+
     def test_non_preview_paths_keep_identity(self):
         for value in (None, 5, "none", "assets/icon.svg", "https://example.test/images/photo.png"):
             self.assertEqual(resource(value), value)
