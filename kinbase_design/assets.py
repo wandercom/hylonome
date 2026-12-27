@@ -95,7 +95,7 @@ def promote(library, workspace, language_id, artifact_id, asset_id, kind, varian
         with path.open('xb') as stream:
             stream.write(data)
     entry['variants'][variant] = detail
-    save_language(library, language_id, document)
+    save_language(library, language_id, document, provenance_choice="asset")
     log.info('asset_promote language=%s asset=%s variant=%s hash=%s', language_id, asset_id, variant, metadata['sha256'])
     return entry
 

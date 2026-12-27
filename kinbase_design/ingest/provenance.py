@@ -113,3 +113,27 @@ def protected(provenance,path):
     """A write cannot replace a source value at, above, or below its target."""
     return any(entry.get('kind')=='source' and (key==path or key.startswith(path+'/') or path.startswith(key+'/'))
                for key,entry in provenance.items())
+
+def revised_shared(previous, document, provenance, choice):
+    """Carry published evidence only for unchanged design leaves.
+
+    Materialize inherited records at leaves so changed siblings cannot
+    accidentally inherit an old source claim. Already-shared records are not
+    passed through the private-to-shared redactor a second time.
+    """
+    prior = dict(design_values(previous))
+    chosen = shared({'': {'kind': 'chosen', 'choice': choice}})['']
+    result = {}
+    for path, value in design_values(document):
+        if path in prior and prior[path] == value and (
+            type(prior[path]) is type(value)
+            or type(prior[path]) in (int, float) and type(value) in (int, float)
+        ):
+            evidence = record_at(provenance, path)
+            if evidence is not None:
+                result[path] = deepcopy(evidence)
+            else:
+                result[path] = {'kind': 'inferred', 'method': 'No prior recorded design evidence'}
+        else:
+            result[path] = deepcopy(chosen)
+    return result
