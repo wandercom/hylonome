@@ -29,6 +29,10 @@ class ResourceNormalization(unittest.TestCase):
 
     def test_quoted_inline_description_with_spaces_preserves_adjacent_layers(self):
         data = "data:image/svg+xml,%3Csvg%3E%3Cdesc%3E icon /preview/assets/pic.svg %3C/desc%3E%3C/svg%3E"
+        self.assertEqual(resource(data), data)
+        self.assertEqual(observation_context({"image": True, "imageURL": data}), {"asset": data})
+        uppercase = "DATA:" + data[5:]
+        self.assertEqual(resource(uppercase), uppercase)
         for quote in ('"', "'"):
             inline = f"url({quote}{data}{quote})"
             self.assertEqual(resource(inline), inline)

@@ -40,6 +40,10 @@ def resource(value):
     """Keep preview asset names, never a worker's temporary absolute URL."""
     if not isinstance(value, str):
         return value
+    # Direct image URLs can contain literal whitespace in their data payload.
+    # CSS url(...) wrappers still pass through the separate layer scanner.
+    if value[:5].lower() == "data:":
+        return value
     # Scan each quoted data URL or delimiter-separated run once. Unlike an unanchored
     # wildcard search, no-match image data cannot trigger repeated rescans.
     return _RESOURCE_RUN.sub(lambda match: _resource_run(match.group()), value)
