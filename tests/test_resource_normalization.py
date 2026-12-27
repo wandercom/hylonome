@@ -1,0 +1,36 @@
+"""Offline correctness fixtures for normal embedded image/path handling."""
+import unittest
+
+from kinbase_design.checks.grouping import observation_context, resource
+
+
+class ResourceNormalization(unittest.TestCase):
+    def test_preview_paths_and_css_delimiters(self):
+        self.assertEqual(resource("http://localhost/preview/assets/icon.svg"), "assets/icon.svg")
+        self.assertEqual(resource("/tmp/work/preview/assets/a.png"), "assets/a.png")
+        self.assertEqual(resource("file:///tmp/work/assets/icon.svg"), "assets/icon.svg")
+        self.assertEqual(
+            resource('url("http://localhost/preview/assets/a.png"), url(\'file:///tmp/work/assets/b.png\')'),
+            'url("assets/a.png"), url(\'assets/b.png\')',
+        )
+
+    def test_embedded_image_is_not_rewritten(self):
+        data = "data:image/svg+xml;base64,PHN2Zy8+"
+        self.assertEqual(resource(data), data)
+        # URL-encoded inline SVG content remains an inline image, even if
+        # its descriptive text contains a familiar asset path.
+        described = "data:image/svg+xml,%3Csvg%3E%3Cdesc%3E/preview/assets/icon.svg%3C/desc%3E%3C/svg%3E"
+        self.assertEqual(resource(described), described)
+        self.assertEqual(
+            resource(f'url("{data}"), url("/tmp/preview/assets/a.png")'),
+            f'url("{data}"), url("assets/a.png")',
+        )
+        self.assertEqual(observation_context({"image": True, "imageURL": data}), {"asset": data})
+
+    def test_non_preview_paths_keep_identity(self):
+        for value in (None, 5, "none", "assets/icon.svg", "https://example.test/images/photo.png"):
+            self.assertEqual(resource(value), value)
+        self.assertEqual(
+            observation_context({"image": True, "asset": "assets/pinned.svg", "imageURL": "file:///tmp/assets/x.svg"}),
+            {"asset": "assets/pinned.svg"},
+        )

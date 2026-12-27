@@ -5,11 +5,38 @@ from copy import deepcopy
 from .math import effective_background
 
 
+_RESOURCE_RUN = re.compile(r"""[^\s"'()]+""")
+
+
+def _resource_run(token: str) -> str:
+    """Normalize one URL/path token without retrying at each character."""
+    if token.lower().startswith("data:"):
+        return token
+    if token.startswith("file://"):
+        _, separator, name = token.rpartition("/assets/")
+        if separator:
+            return "assets/" + name
+    # A worker preview URL may be HTTP or a bare path. Each search is
+    # bounded by the token length; input without a preview path is unchanged.
+    _, separator, name = token.partition("/preview/assets/")
+    if separator:
+        return "assets/" + name
+    # Preserve the older file-URL behavior for an embedded file token.
+    index = token.find("file://")
+    if index >= 0:
+        _, separator, name = token[index:].rpartition("/assets/")
+        if separator:
+            return token[:index] + "assets/" + name
+    return token
+
+
 def resource(value):
     """Keep preview asset names, never a worker's temporary absolute URL."""
     if not isinstance(value, str):
         return value
-    return re.sub(r'(?:file://[^\s\"\'()]*|[^\s\"\'()]*?/preview)/assets/', 'assets/', value)
+    # Scan each delimiter-separated run exactly once. Unlike an unanchored
+    # wildcard search, no-match image data cannot trigger repeated rescans.
+    return _RESOURCE_RUN.sub(lambda match: _resource_run(match.group()), value)
 
 
 def observation_context(node):
