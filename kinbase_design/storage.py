@@ -78,16 +78,25 @@ def save_language(library, language_id, document, *, reason='', expected_version
             # Validate serialization/bounds before replacing the current file.
             encoded=json.dumps([*history,entry],ensure_ascii=False,indent=2,allow_nan=False)+'\n'
             if len(encoded.encode())>MAX_JSON_BYTES:raise ValueError('Language revision history exceeds JSON limit')
+        new_provenance = None
         if changed and before is not None:
             prior_provenance = inside(path.parent, 'provenance', before + '.json')
             next_provenance = inside(path.parent, 'provenance', after + '.json')
             # Returning to an already recorded version never rewrites its provenance.
-            if prior_provenance.is_file() and not next_provenance.exists():
+            if not next_provenance.exists():
+                from .ingest.documents import read_document, write_document
                 from .ingest.provenance import revised_shared
-                provenance = revised_shared(previous, document, read_json(prior_provenance),
+                prior = read_document(prior_provenance) if prior_provenance.is_file() else {}
+                provenance = revised_shared(previous, document, prior,
                                             'restore' if restored_from else provenance_choice)
-                write_json(next_provenance, provenance)
-        save_working(path,language_id,document)
+                write_document(next_provenance, provenance)
+                new_provenance = next_provenance
+        try:
+            save_working(path,language_id,document)
+        except Exception:
+            if new_provenance is not None:
+                new_provenance.unlink(missing_ok=True)
+            raise
         if entry:write_json(history_path,[*history,entry])
     return {'language':language_id,'changed':changed,'previous':before,'version':after,
             'ref':language_id+'@'+after,'revision':entry['sequence'] if entry else None}

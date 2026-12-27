@@ -125,7 +125,10 @@ def revised_shared(previous, document, provenance, choice):
     chosen = shared({'': {'kind': 'chosen', 'choice': choice}})['']
     result = {}
     for path, value in design_values(document):
-        if path in prior and type(prior[path]) is type(value) and prior[path] == value:
+        if path in prior and prior[path] == value and (
+            type(prior[path]) is type(value)
+            or type(prior[path]) in (int, float) and type(value) in (int, float)
+        ):
             evidence = record_at(provenance, path)
             if evidence is not None:
                 result[path] = deepcopy(evidence)

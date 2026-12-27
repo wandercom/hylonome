@@ -12,7 +12,7 @@ import json
 import pytest
 import rfc8785
 
-from tests.support import FIXTURES, assert_finding, package_asset
+from tests.support import FIXTURES, assert_finding, package_asset, pointer_value
 
 MEMBERS = ("vocabulary", "style", "roles", "layout", "components", "overrides", "behaviors", "assets")
 
@@ -79,7 +79,20 @@ def assert_no_private_paths(library):
                 for child in value:
                     inspect(child)
 
-        inspect(data)
+        if path.parent.name == "provenance":
+            # Provenance keys are references to the immutable JSON design
+            # document, not local filesystem locations. Require each top-level
+            # key to resolve to an actual scalar design leaf; keep the original
+            # path-leak checks on every record's keys and values.
+            snapshot = json.loads((path.parent.parent / "versions" / path.name).read_text())
+            assert expected_hash(snapshot) == path.stem
+            for key, record in data.items():
+                assert key.split("/", 2)[1] in MEMBERS[1:], (path, key)
+                assert not any(private in key for private in forbidden), (path, key)
+                assert not isinstance(pointer_value(snapshot, key), (list, dict)), (path, key)
+                inspect(record)
+        else:
+            inspect(data)
 
 
 def test_promotion_copies_exact_bytes_retains_original_and_changes_version(library, language, tmp_path):
