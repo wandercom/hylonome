@@ -27,7 +27,13 @@ def observation_context(node):
 
 
 def group_rendered(findings):
-    """One review item per semantic issue, retaining locations and varied evidence."""
+    """One review item per semantic issue, retaining locations and varied evidence.
+
+    Evidence entries may omit observed when their file and pointer match the
+    group's and the exact JSON value is identical. In that case readers use
+    the group's observed value. Explicit null or different values/references
+    remain explicit.
+    """
     groups = {}
     for original in findings:
         finding = deepcopy(original)
@@ -44,6 +50,14 @@ def group_rendered(findings):
             finding['evidence'] = []
             groups[key] = finding
         group = groups[key]
+        # Reuse the group's observation only for the same source and exact
+        # JSON value (Python equality would also equate True and 1).
+        if ('observed' in evidence and 'observed' in group
+                and evidence.get('file') == group.get('file')
+                and evidence.get('pointer') == group.get('pointer')
+                and json.dumps(evidence['observed'], sort_keys=True)
+                == json.dumps(group['observed'], sort_keys=True)):
+            del evidence['observed']
         if occurrence not in group['occurrences']:
             group['occurrences'].append(occurrence)
         if evidence not in group['evidence']:
