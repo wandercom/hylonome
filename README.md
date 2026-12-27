@@ -1193,5 +1193,7 @@ CSS pixels. For example, a library containing `compact`, `tablet` and
 Only one media range matches any width. The manifest includes the selected
 ranges, runtime identity and immutable archived language versions. Newly
 created bundles default to private directory permissions; an existing empty
-directory retains its mode. The standalone export does not validate actual
+directory must already be mode 0700 and have the same owner and group as the
+new bundle; otherwise the export refuses without replacing the destination.
+The standalone export does not validate actual
 browser layouts or content priority.

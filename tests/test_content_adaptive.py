@@ -1,6 +1,8 @@
 """Standalone adaptive export checks: no browser, host, or real content."""
 import hashlib
 import json
+import os
+import pytest
 import shutil
 import stat
 
@@ -84,3 +86,41 @@ def test_duplicate_language_and_existing_content_bundle_rejected(content_library
     cli("render-adaptive", "--compact", "harbor", "--wide", "lantern", "--wide-from",
         768, "--content", source, "--out", out, code=2)
     assert (out / "index.html").read_bytes() == before
+
+def test_group_shared_directory_refused_unchanged(content_library, tmp_path):
+    source, _ = write_content(tmp_path / "source")
+    out = tmp_path / "shared"
+    out.mkdir()
+    out.chmod(0o750)
+    before = out.stat()
+    content_library.cli("render-adaptive", "--compact", "harbor", "--wide", "lantern",
+                        "--wide-from", 768, "--content", source, "--out", out, code=2)
+    after = out.stat()
+    assert (after.st_ino, after.st_uid, after.st_gid, after.st_mode) == (
+        before.st_ino, before.st_uid, before.st_gid, before.st_mode)
+    assert not list(out.iterdir())
+
+
+def test_private_foreign_group_refused_when_user_has_second_group(content_library, tmp_path):
+    source, _ = write_content(tmp_path / "source")
+    out = tmp_path / "private"
+    out.mkdir()
+    out.chmod(0o700)
+    initial = out.stat()
+    groups = [g for g in os.getgroups() if g != initial.st_gid]
+    for group in groups:
+        try:
+            os.chown(out, -1, group)
+        except PermissionError:
+            continue
+        if out.stat().st_gid != initial.st_gid:
+            break
+    else:
+        pytest.skip("No alternate group available to the current ordinary user")
+    before = out.stat()
+    content_library.cli("render-adaptive", "--compact", "harbor", "--wide", "lantern",
+                        "--wide-from", 768, "--content", source, "--out", out, code=2)
+    after = out.stat()
+    assert (after.st_ino, after.st_uid, after.st_gid, after.st_mode) == (
+        before.st_ino, before.st_uid, before.st_gid, before.st_mode)
+    assert not list(out.iterdir())

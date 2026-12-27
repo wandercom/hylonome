@@ -1,4 +1,4 @@
-"""One semantic page, two local design languages, one explicit breakpoint."""
+"""One semantic page, explicit local design-language width bands."""
 import hashlib
 import os
 import stat
@@ -42,6 +42,8 @@ def _render_bands(library, bands, content, out):
     if root.exists() and any(root.iterdir()):
         raise ValueError('Adaptive bundle output must be empty')
     existing = root.stat() if root.exists() else None
+    if existing and stat.S_IMODE(existing.st_mode) != 0o700:
+        raise ValueError("Existing adaptive output must be a private 0700 directory; choose a new path")
     reports = {}
     maps = {}
     documents = {}
@@ -107,12 +109,14 @@ def _render_bands(library, bands, content, out):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         write_json(staging / 'adaptive.json', manifest)
-        # New private output is private by default; preserve an explicitly
-        # selected empty directory's mode, never widen it on publication.
-        staging.chmod(stat.S_IMODE(existing.st_mode) if existing else 0o700)
+        # Do not substitute another owner or group when replacing an empty directory.
+        staging.chmod(0o700)
+        staged = staging.stat()
+        if existing and (staged.st_uid, staged.st_gid) != (existing.st_uid, existing.st_gid):
+            raise ValueError("Existing adaptive output ownership cannot be preserved; choose a new path")
         if root.exists():
             now = root.stat()
-            if existing is None or (existing.st_dev, existing.st_ino, existing.st_mode) != (now.st_dev, now.st_ino, now.st_mode):
+            if existing is None or (existing.st_dev, existing.st_ino, existing.st_mode, existing.st_uid, existing.st_gid) != (now.st_dev, now.st_ino, now.st_mode, now.st_uid, now.st_gid):
                 raise ValueError('Adaptive bundle destination changed during export')
         elif existing is not None:
             raise ValueError('Adaptive bundle destination changed during export')
