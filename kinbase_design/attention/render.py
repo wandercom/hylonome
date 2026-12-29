@@ -210,5 +210,5 @@ def render(library, path, out, version='v1'):
         report = assess(contract, feed, path.name)
         drawn = dict(zip(DRAWN, (page(contract, feed).encode(), plain_text(contract, feed).encode()))) if report['accepted'] else {}
         report = {**report, 'built': bool(drawn), 'files': [*drawn, REPORT]}
-        publish(out, {**drawn, REPORT: (json.dumps(report, ensure_ascii=False, indent=2) + '\n').encode()})
+        publish(out, {**drawn, REPORT: (json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode()})
     return report

@@ -1,5 +1,6 @@
 """Constrained paths and canonical, atomic JSON writes."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,10 +24,16 @@ def inside(root, *parts):
     return path
 
 
+def finite(text):
+    if not math.isfinite(value := float(text)):  # 1e400 would be read as infinity, which JSON can't carry back out.
+        raise ValueError(f"Invalid JSON number {text}")
+    return value
+
+
 def read_json(path, max_bytes=MAX_JSON_BYTES):
     if path.stat().st_size > max_bytes:
         raise ValueError(f"JSON exceeds size limit: {path.name}")
-    return json.loads(path.read_text(encoding="utf-8"), parse_constant=lambda x: (_ for _ in ()).throw(ValueError(f"Invalid JSON number {x}")))
+    return json.loads(path.read_text(encoding="utf-8"), parse_float=finite, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(f"Invalid JSON number {x}")))
 
 
 def write_json(path, value, max_bytes=MAX_JSON_BYTES):

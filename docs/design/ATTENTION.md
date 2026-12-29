@@ -123,8 +123,9 @@ only its report, so an old page never goes on showing an ask as current. The rep
 last, so it never speaks for a page that isn't there. Runs into one folder wait for each other, so its
 page and report always come from one feed.
 
-A contract that lacks a level, a place or any other part, or holds the wrong kind of value there, is
-refused with `contract-shape`, and nothing else is checked or drawn. In the plain text, which has no
+A contract that lacks a level or another part that the checks or the page read, or holds something there
+that they can't use, is refused with `contract-shape`; a level with no declared place is refused with
+`level-place`. Either way, no feed is checked or drawn under it. In the plain text, which has no
 links, each open ask carries its number in the list when there are several, and a step names its ask the same way.
 
 A marker, `.attention-render.json`, lists a checksum of each file the run wrote. If one of those names

@@ -1,17 +1,19 @@
 """Load an attention contract and check that its markers can be told apart."""
 from itertools import combinations
-import re
+from math import inf
 from ..checks.math import color, contrast
 from ..findings import Finding, location, pointer
 from ..ingest.quantize import delta_e
-from ..storage import ID, identifier, inside, read_json
+from ..storage import identifier, inside, read_json
 from .text import as_seen, says
 
 SCHEMA = 'kinbase-attention-contract/1'
 MODES = ('light', 'dark')
 ASKING = ('now', 'can-wait')
 LEVELS = (*ASKING, 'news', 'reply', 'record')
-DELIVERIES = ('interrupt', 'list', 'batch', 'answer', 'never')
+FORMS = {'choose', 'words', 'act'}
+AMOUNTS = ('marked_levels', 'now_within_hours', 'statement_characters', 'label_characters', 'text_contrast', 'color_difference')
+PHRASES = ('disclaimers', 'asks_in_prose', 'typed_answers', 'vague_labels')
 SHAPES = {'circle': '<circle cx="8" cy="8" r="7"/>', 'diamond': '<path d="M8 0l8 8-8 8-8-8z"/>',
           'square': '<path d="M1 1h14v14H1z"/>'}
 
@@ -47,16 +49,22 @@ def marked(contract):
     return [(index, level) for index, level in enumerate(contract['levels']) if level['marker']]
 
 
-def number(value):
-    return type(value) in (int, float) and 0 < value <= 1_000_000
+def one_word(value):
+    return says(value) and value.split() == [value]
 
 
-def hue(value):
-    return isinstance(value, str) and re.fullmatch('#[0-9a-fA-F]{6}', value) is not None
+def opaque(value):
+    """A color that the checks can measure: solid, with every channel in range."""
+    rgba = color(value)
+    return rgba is not None and rgba[3] == 1 and all(0 <= channel <= 1 for channel in rgba[:3])
+
+
+def amount(value):
+    return type(value) in (int, float) and 0 <= value < inf
 
 
 def malformed(contract):
-    """Where the contract lacks what every other check and the renderer read, each with what belongs there."""
+    """Each part that the other checks and the renderer read, and that isn't there or isn't what they can use."""
     wrong = []
 
     def need(holds, at, expected):
@@ -64,46 +72,62 @@ def malformed(contract):
             wrong.append((at, expected))
         return holds
 
-    def members(value, at, checks):
-        for name, (test, expected) in checks.items():
+    def members(value, at, test, expected, names):
+        for name in names:
             need(name in value and test(value[name]), [*at, name], expected)
 
-    text, flag = (says, 'text'), (lambda value: isinstance(value, bool), 'true or false')
-    string, color_hex = (lambda value: isinstance(value, str), 'text, which may be empty'), (hue, 'a color as #rrggbb')
-    parts = {name: contract.get(name) for name in ('places', 'answers', 'steps', 'limits', 'surfaces', 'phrases')}
-    whole = [need(isinstance(value, dict), [name], 'an object') for name, value in parts.items()]
-    need(says(contract.get('version')), ['version'], 'text')
-    levels = contract.get('levels')
-    if not need(isinstance(levels, list) and all(isinstance(level, dict) for level in levels), ['levels'], 'a list of objects') or not all(whole):
+    def flag(value):
+        return isinstance(value, bool)
+
+    parts = {name: contract.get(name) for name in ('levels', 'places', 'answers', 'steps', 'limits', 'surfaces', 'phrases')}
+    kinds = {name: list if name == 'levels' else dict for name in parts}
+    whole = [need(isinstance(value, kinds[name]), [name], 'a list' if name == 'levels' else 'an object') for name, value in parts.items()]
+    members(contract, [], says, 'text', ['version'])
+    if not all(whole):
         return wrong
-    need(sorted(str(level.get('id')) for level in levels) == sorted(LEVELS), ['levels'], 'each of these once: ' + ', '.join(LEVELS))
-    for index, level in enumerate(levels):
+    ids = [level.get('id') for level in parts['levels'] if isinstance(level, dict)]
+    need(all(ids.count(id) == 1 for id in LEVELS), ['levels'], 'each of these once: ' + ', '.join(LEVELS))
+    for index, level in enumerate(parts['levels']):
         at = ['levels', index]
-        members(level, at, {'id': (lambda value: value in LEVELS, 'one of: ' + ', '.join(LEVELS)), 'meaning': text, 'place': text,
-                            'delivery': (lambda value: value in DELIVERIES, 'one of: ' + ', '.join(DELIVERIES)),
-                            'marker': (lambda value: value is None or isinstance(value, dict), 'null or an object')})
+        if not need(isinstance(level, dict), at, 'an object'):
+            continue
+        members(level, at, one_word, 'text without spaces', ['id'])
+        members(level, at, says, 'text', ['place', 'delivery'])
+        members(level, at, lambda value: value is None or isinstance(value, dict), 'null or an object', ['marker'])
         if isinstance(level.get('marker'), dict):
-            marker = {'fill': False, **level['marker']}
-            members(marker, [*at, 'marker'], {'plain': text, 'word': text, 'shape': (lambda value: True, 'a shape'), 'fill': flag,
-                                              'light': color_hex, 'dark': color_hex})
+            at, marker = [*at, 'marker'], {'fill': False, **level['marker']}
+            members(marker, at, says, 'text', ['plain', 'word'])
+            members(marker, at, lambda value: True, 'the name of a shape', ['shape'])
+            members(marker, at, flag, 'true or false', ['fill'])
+            members(marker, at, opaque, 'a solid color', MODES)
     for name, place in parts['places'].items():
-        if need(ID.fullmatch(name) and isinstance(place, dict), ['places', name], 'an object, under a name in lower-case letters, digits and -'):
-            members(place, ['places', name], {'title': text, 'live': flag, 'controls': flag, 'empty': string})
-    need(set(parts['answers']) == {'choose', 'words', 'act'}, ['answers'], 'exactly choose, words and act')
-    for name, answer in parts['answers'].items():
-        if need(isinstance(answer, dict), ['answers', name], 'an object'):
-            pair = (lambda value: isinstance(value, list) and len(value) == 2 and all(type(end) is int for end in value)
-                    and 1 <= value[0] <= value[1], 'the fewest and the most options, from 1')
-            members(answer, ['answers', name], {'use': text, 'options': pair if name == 'choose' else (lambda value: value is None, 'null')})
+        at = ['places', name]
+        if need(one_word(name) and isinstance(place, dict), at, 'an object, under a name without spaces'):
+            members(place, at, says, 'text', ['title'])
+            members(place, at, flag, 'true or false', ['live', 'controls'])
+            members(place, at, lambda value: isinstance(value, str), 'text, which may be empty', ['empty'])
+    need(FORMS & parts['answers'].keys(), ['answers'], 'at least one of: ' + ', '.join(sorted(FORMS)))
+    for form in sorted(FORMS & parts['answers'].keys()):
+        at, answer = ['answers', form], parts['answers'][form]
+        if need(isinstance(answer, dict), at, 'an object'):
+            members(answer, at, says, 'text', ['use'])
+            if form == 'choose':
+                members(answer, at, lambda value: isinstance(value, list) and len(value) == 2 and all(type(end) is int for end in value)
+                        and 1 <= value[0] <= value[1], 'the fewest and the most options, from 1', ['options'])
+            else:
+                members(answer, at, lambda value: value is None, 'null, because this form draws no options', ['options'])
     for owner in ('person', 'agent'):
         if need(isinstance(parts['steps'].get(owner), dict), ['steps', owner], 'an object'):
-            members(parts['steps'][owner], ['steps', owner], {'plain': text, 'word': string})
-    members(parts['limits'], ['limits'], {name: (number, 'a number above 0, up to a million') for name in (
-        'marked_levels', 'now_within_hours', 'now_share_of_asks', 'statement_characters', 'label_characters', 'text_contrast', 'color_difference')})
-    members(parts['surfaces'], ['surfaces'], {mode: (lambda value: isinstance(value, list) and len(value) == 2 and all(map(hue, value)),
-                                                     'two colors as #rrggbb') for mode in MODES})
-    members(parts['phrases'], ['phrases'], {name: (lambda value: isinstance(value, list) and all(says(entry) and entry == entry.lower() for entry in value),
-                                                   'a list of lower-case text') for name in ('disclaimers', 'asks_in_prose', 'typed_answers', 'vague_labels')})
+            members(parts['steps'][owner], ['steps', owner], says, 'text', ['plain'])
+            members(parts['steps'][owner], ['steps', owner], lambda value: isinstance(value, str), 'text, which may be empty', ['word'])
+    members(parts['limits'], ['limits'], amount, 'a number, 0 or more', AMOUNTS)
+    members(parts['limits'], ['limits'], lambda value: amount(value) and value <= 1, 'a share from 0 to 1', ['now_share_of_asks'])
+    for part, names, test, expected in (('surfaces', MODES, opaque, 'a solid color'), ('phrases', PHRASES, says, 'text')):
+        for name in names:
+            at, entries = [part, name], parts[part].get(name)
+            if need(isinstance(entries, list), at, 'a list'):
+                members(dict(enumerate(entries)), at, test, expected, range(len(entries)))
+                need(part != 'surfaces' or len(entries) > 1, at, 'at least two colors, the page and the card')
     return wrong
 
 

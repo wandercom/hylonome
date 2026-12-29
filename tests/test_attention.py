@@ -326,12 +326,12 @@ def test_a_contract_that_blurs_the_levels_is_rejected(contract, change, rule):
 
 def still_valid(parents, last, wrong):
     """The few parts that may hold, or may lose, what the sweep below puts there."""
-    return (last == 'schema'  # Checked when the file is loaded.
+    return (last in ('schema', 'meaning')  # The first is checked when the file is loaded; the second is for people.
             or wrong is None and (last == 'marker' or last == 'options' and parents[-1] != 'choose')
             or wrong == 7 and (parents == ['limits'] or parents[-1:] == ['options'] and last == 1)
             or wrong == ' ' and (last == 'empty' or last == 'word' and parents[0] == 'steps')
             or wrong == ['now'] and parents == ['phrases']
-            or wrong == 'absent' and (last == 'fill' or parents[:1] == ['phrases'] and len(parents) == 2))
+            or wrong == 'absent' and (last == 'fill' or parents == ['answers'] or parents[:1] == ['phrases'] and len(parents) == 2))
 
 
 @pytest.mark.parametrize('wrong', [['now'], {'is': 'now'}, None, 7, ' ', 'absent'])
@@ -355,11 +355,69 @@ def test_a_contract_with_a_wrong_or_missing_part_is_refused_at_that_part(contrac
             pointer == at or pointer.startswith(at + '/') or at.startswith(pointer + '/') for pointer in found), (at, report['findings'])
 
 
-@pytest.mark.parametrize('limit', [0, -1, True, float('nan'), float('inf'), 10**400])
+@pytest.mark.parametrize('limit', [-1, True, None, '3', float('nan'), float('inf')])
 def test_a_limit_that_cannot_be_counted_against_is_refused(contract, limit):
     for name in contract['limits']:
         spoiled = {**contract, 'limits': {**contract['limits'], name: limit}}
         assert [finding['pointer'] for finding in attention.validate(spoiled)] == ['/limits/' + name]
+
+
+@pytest.mark.parametrize('change', [
+    lambda c: c['levels'][0]['marker'].update(light='rgb(143, 15, 20)'),
+    lambda c: c['levels'][0]['marker'].update(light='#8f0f14ff'),
+    lambda c: c['surfaces']['light'].append('#fafafa'),
+    lambda c: c['limits'].update(now_share_of_asks=0),
+    lambda c: c['levels'][4].update(delivery='kept'),
+    lambda c: c['levels'].append({'id': 'draft', 'place': 'conversation', 'delivery': 'never', 'marker': None}),
+    lambda c: c['answers'].pop('act'),
+    lambda c: c['answers'].update(dictate={'use': 'Spoken words.'}),
+    lambda c: c['phrases'].update(vague_labels=['OK'], disclaimers=[]),
+    lambda c: c['places'].update(Log_2={'title': 'Log', 'live': True, 'controls': False, 'empty': ''}),
+])
+def test_a_contract_may_differ_wherever_nothing_depends_on_it(contract, change):
+    from kinbase_design.attention.render import page
+    change(contract)
+    assert attention.validate(contract) == []
+    feed = {'at': AT, 'items': [item(ask=ask())], 'work': []}
+    assert attention.assess(contract, feed)['accepted'] and page(contract, feed) and attention.plain_text(contract, feed)
+
+
+def test_an_answer_form_that_nothing_draws_is_refused_even_if_the_contract_names_it(contract):
+    contract['answers']['dictate'] = {'use': 'Spoken words.', 'options': None}
+    assert rules(assess(contract, item(ask=ask(answer={'form': 'dictate'})))) == {'answer-form'}
+
+
+def test_a_phrase_counts_however_the_contract_capitalizes_it(contract):
+    contract['phrases'].update(disclaimers=['Just So You Know'], vague_labels=['Carry On'])
+    vague = ask(answer={'form': 'choose', 'options': [{'label': 'Carry on'}]})
+    assert rules(assess(contract, item(statement='Just so you know, it ran.'), item('b', ask=vague))) == {'disclaimer', 'answer-label'}
+
+
+@pytest.mark.parametrize('part, name, wrong', [('phrases', 'disclaimers', 7), ('surfaces', 'dark', '#12'), ('surfaces', 'light', '#ffffff80')])
+def test_a_wrong_entry_in_a_list_is_named_by_its_position(contract, part, name, wrong):
+    contract[part][name][1] = wrong
+    finding, = attention.validate(contract)
+    assert (finding['pointer'], finding['observed']) == (f'/{part}/{name}/1', wrong)
+
+
+def test_a_feed_is_not_judged_under_a_contract_whose_level_has_no_place(contract):
+    del contract['places']['conversation']
+    report = attention.assess(contract, {'at': AT, 'items': [item(ask=ask())], 'work': []})
+    assert not report['accepted'] and report['items'] == [] and rules(report) == {'level-place'}
+
+
+@pytest.mark.parametrize('into', ['contract', 'feed'])
+def test_a_number_too_large_to_write_back_is_a_usage_error(contract, tmp_path, into):
+    feed = {'schema': 'kinbase-attention/1', 'at': AT, 'items': [item(changes='x', note='BIG')]}
+    contract['limits']['now_within_hours'] = 'BIG' if into == 'contract' else 24
+    folder = tmp_path/'attention'/'v1'
+    folder.mkdir(parents=True)
+    for path, value in ((folder/'attention.json', contract), (tmp_path/'feed.json', feed)):
+        path.write_text(json.dumps(value).replace('"BIG"', '1e400' if (value is contract) == (into == 'contract') else '1'), encoding='utf-8')
+    for action in (['check'], ['render', '--out', tmp_path/'out']):
+        result = run(*action, '--feed', tmp_path/'feed.json', '--library', tmp_path)
+        assert result.returncode == 2 and json.loads(result.stdout) == {'error': 'Invalid JSON number 1e400'}
+    assert not (tmp_path/'out'/'report.json').exists()
 
 
 def test_a_contract_without_a_level_is_reported_as_json(contract, tmp_path):

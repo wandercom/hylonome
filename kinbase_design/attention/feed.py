@@ -133,9 +133,10 @@ def repeated(placed):
 def answer_findings(contract, ask, at, add):
     answer = ask['answer'] if isinstance(ask.get('answer'), dict) else {}
     form = answer.get('form')
-    rule = contract['answers'].get(form) if isinstance(form, str) else None
+    forms = {name: rule for name, rule in contract['answers'].items() if name in contracts.FORMS}
+    rule = forms.get(form) if isinstance(form, str) else None
     if rule is None:
-        add('answer-form', [*at, 'answer', 'form'], 'one of: ' + ', '.join(contract['answers']),
+        add('answer-form', [*at, 'answer', 'form'], 'one of: ' + ', '.join(forms),
             'Every answer is a button. Radio buttons, checkboxes and typed replies take two steps for one choice.')
         return
     options = answer.get('options', [])
@@ -161,7 +162,7 @@ def answer_findings(contract, ask, at, add):
         elif plain in seen:
             add('answer-label', where, 'a label that reads differently from the others',
                 'Two buttons look the same, so the person cannot tell which one they are pressing.')
-        elif plain.strip('.!') in contract['phrases']['vague_labels']:
+        elif plain.strip('.!') in map(as_seen, contract['phrases']['vague_labels']):
             add('answer-label', where, 'the act itself, such as "Send the invoice"',
                 'A label that only agrees sends the person back to reread the statement.')
         seen.add(plain)
@@ -233,10 +234,11 @@ def cost(contract, placed, again):
 def assess(contract, feed, file='feed.json'):
     """Pure: the levels, the findings and the cost of one feed under one contract."""
     findings = contracts.validate(contract)
-    if any(finding['rule'] == 'contract-shape' for finding in findings):
+    if any(finding['rule'] in {'contract-shape', 'level-place'} for finding in findings):
         return {'contract': contract.get('version'), 'accepted': False, 'needs_review': 0,
                 'counts': {}, 'cost': {}, 'items': [], 'findings': findings}
-    limits, phrases = contract['limits'], contract['phrases']
+    limits = contract['limits']
+    phrases = {name: [phrase.lower() for phrase in contract['phrases'][name]] for name in contracts.PHRASES}
 
     def add(rule, parts, expected, message, type='violation'):
         at, observed = location(feed, pointer(*parts))
