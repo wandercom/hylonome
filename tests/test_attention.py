@@ -421,7 +421,7 @@ def test_a_color_is_drawn_in_one_form_however_the_contract_writes_it(contract):
 
 
 @pytest.mark.parametrize('one, other', [
-    ('🔴🔷', '🔴\u200d🔷'), ('👩💻', '👩\u200d💻'), ('👩💻', '👩💻\u200d'), ('Send it', 'Se\u200dnd it'), ('⚠', '⚠\ufe0f'),
+    ('🔴🔷', '🔴\u200d🔷'), ('👩💻', '👩\u200d💻'), ('👩💻', '👩💻\u200d'), ('Send it', 'Se\u200dnd it'), ('⚠', '⚠\ufe0f'), ('é', 'e\u200d\u0301'),
     ('🏴', '🏴' + ''.join(chr(0xe0000 + ord(tag)) for tag in 'gbsct\x7f'))])
 def test_what_only_an_invisible_character_separates_does_not_count_as_different(contract, one, other):
     options = [{'label': one}, {'label': other}]

@@ -13,7 +13,7 @@ BLANK = re.compile('[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u115
 
 def visible(text):
     """Text as any screen draws it: nothing invisible, and any run of white space is one space."""
-    return ' '.join(BLANK.sub('', unicodedata.normalize('NFC', text)).split())
+    return ' '.join(unicodedata.normalize('NFC', BLANK.sub('', text)).split())
 
 
 def as_seen(text):
