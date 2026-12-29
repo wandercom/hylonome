@@ -28,10 +28,10 @@ def download_png(api, url):
         raise UnusableResponse('Figma rendered image exceeds upload limit')
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.format != 'PNG': raise UnusableResponse('Figma render is not PNG')
+            if image.format != 'PNG': raise ValueError('Figma render is not PNG')
             image.verify()
-    except (OSError, Image.DecompressionBombError):
-        raise UnusableResponse('Invalid or oversized Figma render') from None
+    except (OSError, SyntaxError, Image.DecompressionBombError):  # Pillow raises SyntaxError for a bad checksum.
+        raise ValueError('Invalid or oversized Figma render') from None
     return data
 
 

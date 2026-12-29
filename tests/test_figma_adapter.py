@@ -235,13 +235,17 @@ def test_a_damaged_earlier_copy_is_a_gap_unless_it_holds_the_tokens_of_the_file(
         assert any(gap.startswith(damaged) and "mismatch" in gap for gap in left["gaps"])
         assert {child["location"] for child in left["children"]} == {child["location"] for child in children} - {damaged}
 
-@pytest.mark.parametrize("image, limit", [(png(), 10), (b"not an image", 10**6), (png()[:40], 10**6)], ids=["too-long", "no-image", "cut-short"])
-def test_an_unusable_image_stops_the_pull(tmp_path, monkeypatch, image, limit):
-    monkeypatch.setattr("kinbase_design.figma_extra.MAX_UPLOAD_BYTES", limit)
-    api = answering(**{"/images/example?": b'{"images": {"1:2": "https://figma.com/drawn.png"}}', "drawn.png": image})
-    with pytest.raises(ValueError, match="Figma render"):
-        snapshot(tmp_path, "example", "42", api, nodes=["1:2"])
+def test_an_image_that_is_too_long_stops_the_pull(tmp_path, monkeypatch):
+    monkeypatch.setattr("kinbase_design.figma_extra.MAX_UPLOAD_BYTES", 10)
+    with pytest.raises(ValueError, match="Figma rendered image exceeds"):
+        snapshot(tmp_path, "example", "42", answering(**EVERYTHING), nodes=["1:2"])
     assert not list(tmp_path.iterdir())
+
+@pytest.mark.parametrize("image", [b"not an image", png()[:40], png()[:-16] + b"0000" + png()[-12:]], ids=["no-image", "cut-short", "bad-checksum"])
+def test_an_image_that_fails_the_check_is_a_gap(tmp_path, image):
+    result = snapshot(tmp_path, "example", "42", answering(**{**EVERYTHING, "drawn.png": image}), nodes=["1:2"])
+    assert any("Figma render" in gap for gap in result["gaps"])
+    assert [child["location"] for child in metadata(tmp_path, result["artifact"])["details"]["children"]] == ["tokens.json"]
 
 @pytest.mark.parametrize("limit", ["artifacts.bundle.ARTIFACT_MAX_BYTES", "figma.MAX_UPLOAD_BYTES"])
 def test_a_pull_that_is_too_large_as_a_whole_stores_nothing(tmp_path, monkeypatch, limit):

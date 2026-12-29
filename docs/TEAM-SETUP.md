@@ -88,10 +88,10 @@ This release does not claim that live learning or automatic Figma monitoring is 
 
 Rendering is pinned to the captured file version and restricted to requested nodes present in
 that file. PNGs feed existing image sampling and visual-reference ingestion. API tokens never
-travel to image hosts. Failed/denied optional endpoints are reported as gaps without discarding
-the core snapshot; an answer that is too long, is not usable JSON or a readable PNG, or has a number
-too large to hold stops the pull instead, as does a pull that is too large as a whole. Nothing of a
-stopped pull is stored. A partial pull is not complete evidence.
+travel to image hosts. Failed/denied optional endpoints, and images that fail the PNG check, are reported
+as gaps without discarding the core snapshot; an answer or image that is too long, or an answer that is
+not usable JSON or has a number too large to hold, stops the pull instead, as does a pull that is too
+large as a whole. Nothing of a stopped pull is stored. A partial pull is not complete evidence.
 
 Variables and comments endpoints return **file-wide, live, unversioned** state, even when the
 document was requested with source-node selection or at an older version. Their observation
