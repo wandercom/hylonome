@@ -7,7 +7,6 @@ from urllib.parse import urlparse
 from urllib.request import Request
 from urllib.error import HTTPError, URLError
 from PIL import Image
-from .artifacts import import_bytes
 from .config import MAX_UPLOAD_BYTES
 from .figma import UnusableResponse
 
@@ -26,12 +25,12 @@ def download_png(api, url):
     except (HTTPError, URLError, TimeoutError, OSError):
         raise ValueError('Figma rendered image download failed') from None
     if len(data) > MAX_UPLOAD_BYTES:
-        raise ValueError('Figma rendered image exceeds upload limit')
+        raise UnusableResponse('Figma rendered image exceeds upload limit')
     try:
         with Image.open(BytesIO(data)) as image:
             if image.format != 'PNG': raise ValueError('Figma render is not PNG')
             image.verify()
-    except (OSError, Image.DecompressionBombError):
+    except (OSError, SyntaxError, Image.DecompressionBombError):  # Pillow raises SyntaxError for a bad checksum.
         raise ValueError('Invalid or oversized Figma render') from None
     return data
 
@@ -57,8 +56,8 @@ def color_tokens(payload):
     return result
 
 
-def acquire(api, workspace, file_key, version, document, nodes=(), variables=False, comments=False):
-    files, children, observations, gaps = {}, [], [], []
+def acquire(api, file_key, version, document, nodes=(), variables=False, comments=False):
+    files, extras, observations, gaps = {}, [], [], []
     encode=lambda value:json.dumps(value,sort_keys=True,ensure_ascii=False).encode()
     if len(nodes)>20: raise ValueError('Select at most 20 render nodes per pull')
     known=set();stack=[document]
@@ -76,9 +75,9 @@ def acquire(api, workspace, file_key, version, document, nodes=(), variables=Fal
                     data=download_png(api,url)
                     name='render-'+node.encode().hex()+'.png'
                     files[name]=data
-                    artifact=import_bytes(workspace,data,name,'image')
-                    children.append({'artifact':artifact,'location':name})
+                    extras.append((name,data,'image'))
                     observations.append({'kind':'render','node_id':node,'file_version':version,'member':name})
+                except UnusableResponse:raise
                 except ValueError as exc:gaps.append(str(exc))
         except UnusableResponse:raise
         except ValueError as exc:gaps.append(str(exc))
@@ -95,9 +94,8 @@ def acquire(api, workspace, file_key, version, document, nodes=(), variables=Fal
                 tokens=color_tokens(payload)
                 if tokens:
                     data=encode(tokens);files['variable-colors.json']=data
-                    children.append({'artifact':import_bytes(workspace,data,'variable-colors.json','dtcg'),
-                                     'location':'variable-colors.json'})
+                    extras.append(('variable-colors.json',data,'dtcg'))
                 gaps.append('Non-color variables and unresolved aliases retained as raw evidence, not converted')
         except UnusableResponse:raise  # What was asked for would be missing from a pull that looks complete.
         except ValueError as exc:gaps.append(kind+': '+str(exc))
-    return files, children, observations, gaps
+    return files, extras, observations, gaps

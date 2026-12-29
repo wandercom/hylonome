@@ -666,9 +666,11 @@ def numbered(path, checksum):
     path.write_text(json.dumps(marker, indent=2) + '\n', encoding='utf-8')
 
 
-def unlisted(path, name):
+def unlisted(path, name, back=False):
     marker = json.loads(path.read_text(encoding='utf-8'))
-    del marker['files'][name]
+    checksum = marker['files'].pop(name)
+    if back:
+        marker['files'][name] = checksum
     path.write_text(json.dumps(marker, indent=2) + '\n', encoding='utf-8')
 
 
@@ -684,6 +686,7 @@ def unlisted(path, name):
     lambda out: (out/'index.html').unlink() or numbered(out/'.attention-render.json', 7),
     lambda out: (out/'index.html').unlink() or numbered(out/'.attention-render.json', 'a note'),
     lambda out: (out/'index.html').unlink() or unlisted(out/'.attention-render.json', 'index.html'),
+    lambda out: unlisted(out/'.attention-render.json', 'index.html', back=True),  # The same entries in another order.
     lambda out: (out/'.attention-render.json').write_text((out/'.attention-render.json').read_text(encoding='utf-8') + '\n', encoding='utf-8'),
     lambda out: (out/'.attention-render.json').unlink(),
 ])

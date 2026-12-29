@@ -16,9 +16,13 @@ def member_name(name):
     return name
 
 
-def import_bundle(workspace, files, kind, details=None):
+def within_limits(files):
     if len(files) > ARTIFACT_MAX_FILES or sum(map(len, files.values())) > ARTIFACT_MAX_BYTES:
         raise ValueError('Artifact bundle exceeds configured limits')
+
+
+def import_bundle(workspace, files, kind, details=None):
+    within_limits(files)
     members = {member_name(name): {'sha256':hashlib.sha256(data).hexdigest(), 'size':len(data)}
                for name,data in sorted(files.items())}
     identity = {'kind':kind,'members':members,'details':details or {}}

@@ -6,7 +6,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .artifacts import import_bytes
-from .artifacts.bundle import import_bundle
+from .artifacts.bundle import import_bundle, within_limits
+from .config import MAX_UPLOAD_BYTES
 from .storage import parse_json
 
 MAX_RESPONSE = 100 * 1024 * 1024
@@ -43,7 +44,7 @@ class Client:
         except (URLError, TimeoutError, OSError):
             raise ValueError('Figma request failed; check connectivity') from None
         if len(data) > MAX_RESPONSE:
-            raise ValueError('Figma response exceeds 100 MiB')
+            raise UnusableResponse('Figma response exceeds 100 MiB')
         try:
             value = parse_json(data)
         except (ValueError, UnicodeError):
@@ -130,14 +131,23 @@ def snapshot(workspace, file_key, version=None, api=None, nodes=(), variables=Fa
         raise ValueError('Figma returned a different version than requested')
     tokens = tokens_from(source['document'], source_nodes)
     encode = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
-    children = []
-    if tokens:
-        child = import_bytes(workspace, encode(tokens), 'tokens.json', 'dtcg')
-        children.append({'artifact': child, 'location': 'tokens.json'})
     from .figma_extra import acquire
-    files, extras, observations, gaps = acquire(api, workspace, file_key, actual, source['document'], nodes, variables, comments)
-    children.extend(extras)
+    files, extras, observations, gaps = acquire(api, file_key, actual, source['document'], nodes, variables, comments)
     files.update({'figma.json': encode(source), 'tokens.json': encode(tokens), 'observations.json': encode(observations)})
+    parts = [*([('tokens.json', files['tokens.json'], 'dtcg')] if tokens else []), *extras]
+    # Nothing is stored until every requested answer is read and every size is checked, so a refused pull leaves nothing behind.
+    within_limits(files)
+    for name, data, _ in parts:
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f'Figma {name} exceeds upload limit')
+    children = []
+    for name, data, kind in parts:
+        try:
+            children.append({'artifact': import_bytes(workspace, data, name, kind), 'location': name})
+        except ValueError as exc:  # An earlier copy is damaged. Only the file's own tokens, stored first, are required.
+            if name == 'tokens.json':
+                raise
+            gaps.append(f'{name}: {exc}')
     selection = {'source_nodes': source_nodes} if source_nodes else {}
     artifact = import_bundle(workspace, files,
                              'figma-export', {'children': children, 'source': {'provider': 'figma',

@@ -176,19 +176,86 @@ def test_optional_permission_failure_retains_core_snapshot_and_reports_gap(tmp_p
     assert any('403' in gap for gap in result['gaps'])
 
 @pytest.mark.parametrize("asked", [{"variables": True}, {"comments": True}, {"nodes": ["1:2"]}], ids=lambda asked: next(iter(asked)))
-@pytest.mark.parametrize("answer", ['{"meta": {}, "comments": [], "images": {}, "count": 1e400}', "[]"], ids=["overflow", "array"])
-def test_an_unusable_answer_to_an_optional_request_stops_the_pull(tmp_path, asked, answer):
-    from io import BytesIO
-    class Opener:
-        def open(self, request, timeout):
-            return BytesIO((json.dumps(SOURCE) if "/files/example?" in request.full_url else answer).encode())
-    api = Client("token")
-    api.opener = Opener()
-    assert snapshot(tmp_path, "example", "42", api)["artifact"]
-    before = sorted(tmp_path.rglob("*"))
-    with pytest.raises(ValueError, match="Figma returned"):
+@pytest.mark.parametrize("answer", ['{"meta": {}, "comments": [], "images": {}, "count": 1e400}', "[]", " " * 400], ids=["overflow", "array", "too-long"])
+def test_an_unusable_answer_to_an_optional_request_stops_the_pull(tmp_path, monkeypatch, asked, answer):
+    api = answering(**{"/": answer.encode()})
+    monkeypatch.setattr("kinbase_design.figma.MAX_RESPONSE", 300)
+    with pytest.raises(ValueError, match="Figma re"):
         snapshot(tmp_path, "example", "42", api, **asked)
-    assert sorted(tmp_path.rglob("*")) == before
+    assert not list(tmp_path.iterdir())  # Not even the tokens that the file itself gave.
+    assert snapshot(tmp_path, "example", "42", api)["artifact"]
+
+class Answers:
+    """Figma and its image host, each answer chosen by a part of its address."""
+    def __init__(self, **answers):
+        self.answers = {"/files/example?": json.dumps(SOURCE).encode(), **answers}
+
+    def open(self, request, timeout):
+        from io import BytesIO
+        return BytesIO(next(answer for part, answer in self.answers.items() if part in request.full_url))
+
+def answering(**answers):
+    api = Client("token")
+    api.opener = Answers(**answers)
+    return api
+
+def png():
+    from io import BytesIO
+    from PIL import Image
+    data = BytesIO()
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(data, format="PNG")
+    return data.getvalue()
+
+COLORS = json.dumps({"meta": {"variables": {f"c{number}": {"name": f"color {number}", "resolvedType": "COLOR",
+    "valuesByMode": {"light": {"r": 0, "g": 0, "b": 1}}} for number in range(40)}}}).encode()
+EVERYTHING = {"/images/example?": b'{"images": {"1:2": "https://figma.com/drawn.png"}}', "drawn.png": png(), "/variables/local": COLORS}
+
+def test_unreadable_comments_leave_no_image_or_colors_behind(tmp_path):
+    asked = {"nodes": ["1:2"], "variables": True, "comments": True}
+    with pytest.raises(ValueError, match="Figma returned"):
+        snapshot(tmp_path, "example", "42", answering(**EVERYTHING, **{"/comments": b"not JSON"}), **asked)
+    assert not list(tmp_path.iterdir())
+    whole = snapshot(tmp_path, "example", "42", answering(**EVERYTHING, **{"/comments": b'{"comments": []}'}), **asked)
+    assert len(metadata(tmp_path, whole["artifact"])["details"]["children"]) == 3
+
+@pytest.mark.parametrize("damaged", ["tokens.json", "render-313a32.png", "variable-colors.json"])
+def test_a_damaged_earlier_copy_is_a_gap_unless_it_holds_the_tokens_of_the_file(tmp_path, damaged):
+    first, later, asked = tmp_path/"first", tmp_path/"later", {"nodes": ["1:2"], "variables": True}
+    children = metadata(first, snapshot(first, "example", "42", answering(**EVERYTHING), **asked)["artifact"])["details"]["children"]
+    copy = later/"artifacts"/next(child["artifact"] for child in children if child["location"] == damaged)
+    copy.mkdir(parents=True)
+    (copy/"original").write_bytes(b"damaged")
+    if damaged == "tokens.json":
+        with pytest.raises(ValueError, match="mismatch"):
+            snapshot(later, "example", "42", answering(**EVERYTHING), **asked)
+        assert list((later/"artifacts").iterdir()) == [copy]
+    else:
+        result = snapshot(later, "example", "42", answering(**EVERYTHING), **asked)
+        left = metadata(later, result["artifact"])["details"]
+        assert any(gap.startswith(damaged) and "mismatch" in gap for gap in left["gaps"])
+        assert {child["location"] for child in left["children"]} == {child["location"] for child in children} - {damaged}
+
+def test_an_image_that_is_too_long_stops_the_pull(tmp_path, monkeypatch):
+    monkeypatch.setattr("kinbase_design.figma_extra.MAX_UPLOAD_BYTES", 10)
+    with pytest.raises(ValueError, match="Figma rendered image exceeds"):
+        snapshot(tmp_path, "example", "42", answering(**EVERYTHING), nodes=["1:2"])
+    assert not list(tmp_path.iterdir())
+
+@pytest.mark.parametrize("image", [b"not an image", png()[:40], png()[:-16] + b"0000" + png()[-12:]], ids=["no-image", "cut-short", "bad-checksum"])
+def test_an_image_that_fails_the_check_is_a_gap(tmp_path, image):
+    result = snapshot(tmp_path, "example", "42", answering(**{**EVERYTHING, "drawn.png": image}), nodes=["1:2"])
+    assert any("Figma render" in gap for gap in result["gaps"])
+    assert [child["location"] for child in metadata(tmp_path, result["artifact"])["details"]["children"]] == ["tokens.json"]
+
+@pytest.mark.parametrize("limit", ["artifacts.bundle.ARTIFACT_MAX_BYTES", "figma.MAX_UPLOAD_BYTES"])
+def test_a_pull_that_is_too_large_as_a_whole_stores_nothing(tmp_path, monkeypatch, limit):
+    api = answering(**EVERYTHING)
+    with monkeypatch.context() as patch:
+        patch.setattr("kinbase_design." + limit, 1500)  # The tokens of the file itself fit.
+        with pytest.raises(ValueError, match="exceeds"):
+            snapshot(tmp_path, "example", "42", api, variables=True)
+    assert not list(tmp_path.iterdir())
+    assert len(metadata(tmp_path, snapshot(tmp_path, "example", "42", api, variables=True)["artifact"])["details"]["children"]) == 2
 
 def test_render_rejects_unobserved_nodes_and_untrusted_hosts(tmp_path):
     from kinbase_design.figma_extra import download_png
