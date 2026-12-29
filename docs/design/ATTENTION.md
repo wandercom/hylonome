@@ -139,7 +139,9 @@ several, and a step names its ask the same way.
 
 A marker, `.attention-render.json`, lists a checksum of each file the run wrote. If one of those names
 holds anything else, such as the feed itself, or a page, report or marker that was edited, the command stops
-with exit code 2 and changes nothing.
+with exit code 2 and changes nothing. One edit can't be told from a run's own marker: another
+checksum in the right form, for a file that is no longer there. The marker guards against mistakes, not
+against someone who writes one on purpose.
 A product can adopt the contract without the renderer: the server that stores asks computes the
 level and refuses a malformed one.
 

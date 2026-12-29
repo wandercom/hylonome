@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from jinja2 import Environment
 from . import contract as contracts
@@ -163,7 +164,7 @@ def earlier_files(out, source):
     try:
         data = (out/MARKER).read_bytes()
         files = dict(parse_json(data)['files'])
-        ours = data == marked(files) and files.keys() <= {REPORT, *DRAWN} and all(isinstance(checksum, str) for checksum in files.values())
+        ours = data == marked(files) and files.keys() in ({REPORT}, {REPORT, *DRAWN}) and all(re.fullmatch('[0-9a-f]{64}', checksum) for checksum in files.values())
         known = files if ours else {}
     except (OSError, ValueError, KeyError, TypeError):
         known = {}

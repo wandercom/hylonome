@@ -660,9 +660,15 @@ def listed(path, entry):
     path.write_text(text.replace('\n  }\n', ',\n    ' + entry + '\n  }\n'), encoding='utf-8')
 
 
-def numbered(path):
+def numbered(path, checksum):
     marker = json.loads(path.read_text(encoding='utf-8'))
-    marker['files']['index.html'] = 7
+    marker['files']['index.html'] = checksum
+    path.write_text(json.dumps(marker, indent=2) + '\n', encoding='utf-8')
+
+
+def unlisted(path, name):
+    marker = json.loads(path.read_text(encoding='utf-8'))
+    del marker['files'][name]
     path.write_text(json.dumps(marker, indent=2) + '\n', encoding='utf-8')
 
 
@@ -675,7 +681,9 @@ def numbered(path):
     lambda out: noted(out/'.attention-render.json'),
     lambda out: listed(out/'.attention-render.json', '"mine": 1e400'),
     lambda out: listed(out/'.attention-render.json', '"mine": "a note"'),
-    lambda out: (out/'index.html').unlink() or numbered(out/'.attention-render.json'),
+    lambda out: (out/'index.html').unlink() or numbered(out/'.attention-render.json', 7),
+    lambda out: (out/'index.html').unlink() or numbered(out/'.attention-render.json', 'a note'),
+    lambda out: (out/'index.html').unlink() or unlisted(out/'.attention-render.json', 'index.html'),
     lambda out: (out/'.attention-render.json').write_text((out/'.attention-render.json').read_text(encoding='utf-8') + '\n', encoding='utf-8'),
     lambda out: (out/'.attention-render.json').unlink(),
 ])
