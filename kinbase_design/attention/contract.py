@@ -34,6 +34,11 @@ def seen_as(value, vision):
     return '#' + ''.join(f'{round(255*(12.92*v if v <= .0031308 else 1.055*v**(1/2.4)-.055)):02x}' for v in mixed)
 
 
+def home(contract, id):
+    """The place a level always appears in."""
+    return next(level['place'] for level in contract['levels'] if level['id'] == id)
+
+
 def marked(contract):
     return [(index, level) for index, level in enumerate(contract['levels']) if level['marker']]
 
@@ -74,7 +79,7 @@ def validate(contract):
                         f"CIEDE2000 of at least {limits['color_difference']} from {left['id']}",
                         f"With {vision} vision in {mode} mode the difference is {distance:.1f}.")
     for index, level in levels:
-        if level['marker']['shape'] not in SHAPES:
+        if not isinstance(level['marker']['shape'], str) or level['marker']['shape'] not in SHAPES:
             add('marker-shape', pointer('levels', index, 'marker', 'shape'), level['marker']['shape'],
                 'one of: ' + ', '.join(SHAPES), 'A shape that nothing can draw leaves the mark with one cue fewer.')
         for mode in MODES:

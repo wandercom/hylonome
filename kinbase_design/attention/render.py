@@ -39,7 +39,8 @@ def answer_text(answer):
 def plain_text(contract, feed):
     """The whole design with only emoji, words and order."""
     markers, lines = {level['id']: level['marker'] for level in contract['levels']}, []
-    asks, home = open_asks(feed), next(place['title'] for place in contract['places'].values() if place['controls'])
+    asks, record = open_asks(feed), contracts.home(contract, 'record')
+    needs = contract['places'][contracts.home(contract, 'now')]['title']
     for name, place, items in groups(contract, feed):
         lines += [place['title'].upper(), '']
         if not items and place['empty']:
@@ -53,14 +54,14 @@ def plain_text(contract, feed):
                     lines.append(f"   If it waits: {ask['loss']['what']} ({ask['loss']['by']})")
                 lines.append('   ' + answer_text(ask['answer']))
             lines.append('')
-        if name == 'record':
+        if name == record:
             for work in feed['work']:
                 lines.append(work['title'])
                 for step in work['steps']:
                     done = '✓ ' if step['state'] == 'done' else ''
                     lines.append(f"   {contract['steps'][step['owner']]['plain']} {done}{step['text']}")
                     if step.get('ask') in asks:
-                        lines.append(f"     In {home}: {asks[step['ask']]['statement']}")
+                        lines.append(f"     Answer in {needs}, under {asks[step['ask']]['work']}")
                 lines.append('')
     return '\n'.join(lines).rstrip() + '\n'
 
@@ -117,7 +118,7 @@ li.done{color:var(--soft)}
 </div>{% endif %}
 </article>
 {% endfor %}
-{% if name == 'record' %}{% for work in feed.work %}<article><h3>{{ work.title }}</h3><ul>
+{% if name == record %}{% for work in feed.work %}<article><h3>{{ work.title }}</h3><ul>
 {% for step in work.steps %}<li class="{{ step.owner }} {{ step.state }}">{% if steps[step.owner].word %}{{ steps[step.owner].word }}: {% endif %}{% if step.state == 'done' %}✓ {% endif %}{% if step.ask in asks %}<a href="#item-{{ step.ask|urlencode }}">{{ step.text }}</a>{% else %}{{ step.text }}{% endif %}</li>
 {% endfor %}</ul></article>{% endfor %}{% endif %}
 </section>
@@ -129,7 +130,7 @@ li.done{color:var(--soft)}
 
 def page(contract, feed):
     return Environment(autoescape=True, trim_blocks=True).from_string(PAGE).render(
-        groups=groups(contract, feed), feed=feed, asks=open_asks(feed), shapes=contracts.SHAPES, steps=contract['steps'],
+        groups=groups(contract, feed), feed=feed, record=contracts.home(contract, 'record'), asks=open_asks(feed), shapes=contracts.SHAPES, steps=contract['steps'],
         markers={level['id']: level['marker'] for level in contract['levels']},
         marked=[level for level in contract['levels'] if level['marker']],
         light=contract['surfaces']['light'], dark=contract['surfaces']['dark'])

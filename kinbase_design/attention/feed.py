@@ -13,6 +13,8 @@ ASK_STATES = ('open', 'answered', 'withdrawn', 'replaced', 'expired')
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#-]*')
 NUMBERED = re.compile(r'(?m)^\s*\d+[.)]\s')
 STEP_STATES = ('done', 'doing', 'next')
+# Characters that draw nothing but aren't in Unicode's format category: joiners, fillers, variation selectors.
+BLANK = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\ufe00-\ufe0f\U000e0100-\U000e01ef]')
 ID_RULE = 'letters, digits and . _ : / # -, starting with a letter or digit'
 
 
@@ -28,7 +30,7 @@ def moment(value, name):
 
 def as_seen(text):
     """Text as a person tells it apart on a screen: no invisible characters, one space, no case."""
-    plain = unicodedata.normalize('NFKC', text)
+    plain = BLANK.sub('', unicodedata.normalize('NFKC', text))
     plain = ''.join(c for c in plain if unicodedata.category(c) != 'Cf')
     return ' '.join(plain.split()).casefold()
 
@@ -36,6 +38,11 @@ def as_seen(text):
 def says(value):
     """Whether this is text that a person would see something in."""
     return isinstance(value, str) and bool(as_seen(value))
+
+
+def displayed(text):
+    """Text as a page sets it: any run of white space is one space."""
+    return ' '.join(text.split()) if isinstance(text, str) else text
 
 
 def is_id(value):
@@ -200,7 +207,7 @@ def shown_findings(contract, level, item, at, add):
                 'An ask that was shown passes only on evidence of what the person saw.', 'missing')
         if state and shown.get('state', state) != state:
             add('stale', [*where, 'state'], state, 'This copy still says something the ask itself no longer says.')
-        elif state and state != 'open' and says(shown.get('text')) and shown['text'] != item['ask'].get('outcome'):
+        elif state and state != 'open' and says(shown.get('text')) and displayed(shown['text']) != displayed(item['ask'].get('outcome')):
             add('stale', [*where, 'text'], 'the outcome', 'The ask is closed, and this copy still puts the old question.')
         expected = (marker['plain'], marker['word']) if marker else (None, None)
         for member, value in zip(('marker', 'word'), expected):
@@ -224,14 +231,14 @@ def cost(contract, placed, again):
     for level, item in placed:
         ask = item.get('ask')
         result['hiccups'] += max(0, item.get('presses', 0) - 1)
-        pushed = [s for s in item.get('shown', []) if s.get('place') != 'record']
+        pushed = [s for s in item.get('shown', []) if s.get('place') != contracts.home(contract, 'record')]
         for index, shown in enumerate(pushed):
             result['read'] += 1
             result['words'] += len(shown.get('text', item['statement']).split())
             looks = shown.get('state', ask['state']) if ask else None
             result['read_for_nothing'] += bool(index or ask and looks != ask['state'] or id(item) in again
                                                or homes[level]['delivery'] == 'never')
-            result['switches'] += bool(ask and shown.get('place') != 'asks')
+            result['switches'] += bool(ask and shown.get('place') != contracts.home(contract, 'now'))
             result['searches'] += looks == 'open' and shown.get('control') is False
             result['unknown'] += bool(unobserved(item, shown))
     return result
@@ -257,7 +264,7 @@ def assess(contract, feed, file='feed.json'):
             add('level-declared', [*at, 'level'], 'facts, with no level', 'A sender that picks its own level always picks a high one.')
         if len(kinds) > 1:
             add('one-job', at, 'only one of: ' + ', '.join(KINDS), 'Split it: a message asks, answers or tells.')
-        if item.get('changes') is not None and not says(item['changes']):
+        if 'changes' in item and not says(item['changes']):
             add('changes', [*at, 'changes'], 'what it changes for the person', 'News that changes nothing belongs on the record.')
         if item['id'] in ids:
             add('one-record', [*at, 'id'], 'one record for each id', 'An ask changes in place; it is not asked again beside itself.')
@@ -280,7 +287,7 @@ def assess(contract, feed, file='feed.json'):
                 add('ask-in-prose', text_at, 'an ask with an answer form, in the asks place',
                     'The person has to act, but there is nothing here to press.')
             if item.get('ask') and (typed or len(NUMBERED.findall(text)) > 1
-                                    or item['ask']['state'] == 'open' and text != item['statement']):
+                                    or item['ask']['state'] == 'open' and displayed(text) != displayed(item['statement'])):
                 add('answer-in-text', text_at, 'the statement alone, beside its own buttons',
                     'An ask is not buried in a longer text, and it has no second way to answer it.')
         ask = item.get('ask')
@@ -294,17 +301,20 @@ def assess(contract, feed, file='feed.json'):
                     'The same decision reaches the person again. Close this one as replaced or withdrawn.')
         if ask and ask['state'] == 'open':
             if ask.get('loss') and not says(ask['loss'].get('what')):
-                add('loss', [*at, 'ask', 'loss'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
+                add('loss', [*at, 'ask', 'loss', 'what'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
             if ask.get('loss') and loss_time(ask) <= moment(feed['at'], 'at'):
                 add('loss-elapsed', [*at, 'ask', 'loss', 'by'], 'a time still to come, or the ask closed as expired',
                     'The loss has happened. Close the ask, and open a new one only if something can still be saved.')
             answer_findings(contract, ask, [*at, 'ask'], add)
         elif ask and not says(ask.get('outcome')):
-            add('outcome', [*at, 'ask'], 'one line saying what was decided', 'A closed ask collapses into its answer.', 'missing')
+            add('outcome', [*at, 'ask', 'outcome'], 'one line saying what was decided', 'A closed ask collapses into its answer.', 'missing')
         shown_findings(contract, level, item, at, add)
     open_asks = {item['id'] for item in feed['items'] if (item.get('ask') or {}).get('state') == 'open'}
     for index, work in enumerate(feed['work']):
         for number, step in enumerate(work['steps']):
+            if 'ask' in step and not is_id(step['ask']):
+                add('step-link', ['work', index, 'steps', number, 'ask'], 'the id of an ask, in ' + ID_RULE,
+                    'A step leads to one ask, or carries no link.')
             if step['owner'] == 'person' and step['state'] == 'doing' and not (is_id(step.get('ask')) and step['ask'] in open_asks):
                 add('step-without-ask', ['work', index, 'steps', number], 'the id of an open ask',
                     'The work waits on a person who has nothing to press.')

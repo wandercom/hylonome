@@ -240,7 +240,7 @@ def test_one_record_per_ask_and_one_reply_per_question(contract):
     assert rules(assess(contract, item('a', replies_to='q'), item('b', replies_to='q'))) == {'one-reply'}
 
 
-@pytest.mark.parametrize('blank', [' ', '\u200b', ['the discount'], 7])
+@pytest.mark.parametrize('blank', [' ', '\u200b', '\ufe0f', '\u3164', '\U000e0100', ['the discount'], 7, None])
 def test_a_fact_that_says_nothing_earns_no_level(contract, blank):
     urgent = assess(contract, item(ask=ask(loss=loss('2027-03-02T10:00:00-06:00', what=blank))))
     assert (rules(urgent), urgent['items'][0]['level']) == ({'loss'}, 'can-wait')
@@ -294,6 +294,7 @@ def test_shipped_contract_passes_its_own_checks(contract):
     (lambda c: c['levels'][1].update(place='record'), 'ask-place'),
     (lambda c: c['levels'][2].update(place='asks'), 'ask-place'),
     (lambda c: c['levels'][0]['marker'].update(shape='octagon'), 'marker-shape'),
+    (lambda c: c['levels'][0]['marker'].update(shape=['circle']), 'marker-shape'),
 ])
 def test_a_contract_that_blurs_the_levels_is_rejected(contract, change, rule):
     change(contract)
@@ -357,7 +358,40 @@ def test_the_page_and_the_text_say_why_words_are_needed_and_lead_a_due_step_to_i
     markup, text = page(contract, feed), attention.plain_text(contract, feed)
     assert 'It is signed by them.' in markup and 'It is signed by them.' in text
     assert 'id="item-note#1"' in markup and '<a href="#item-note%231">Write the note</a>' in markup
-    assert text.count('The card needs a note.') == 2 and 'In Needs you: The card needs a note.' in text
+    assert text.count('The card needs a note.') == 1 and 'Answer in Needs you, under Invoice' in text
+
+
+def test_a_record_place_with_another_name_is_still_the_record(contract):
+    from kinbase_design.attention.render import page
+    contract['places']['log'] = contract['places'].pop('record')
+    contract['levels'][4]['place'] = 'log'
+    work = [{'title': 'Backup', 'steps': [{'text': 'Run it', 'owner': 'agent', 'state': 'doing'}]}]
+    closed = item(ask=ask('answered', outcome='Sent.'), shown=[
+        appearance('log', None, None, state='answered', control=False, text='Sent.')])
+    report = assess(contract, closed, work=work)
+    assert report['accepted'] and report['cost']['read'] == 0
+    feed = {'at': AT, 'items': [closed], 'work': work}
+    assert 'Run it' in page(contract, feed) and 'Run it' in attention.plain_text(contract, feed)
+
+
+@pytest.mark.parametrize('state', ['next', 'done', 'doing'])
+def test_a_step_link_that_is_not_an_id_is_a_finding_in_every_state(contract, state):
+    step = {'text': 'Make the key', 'owner': 'agent', 'state': state, 'ask': ['a']}
+    assert rules(assess(contract, item(ask=ask()), work=[{'title': 'Backup', 'steps': [step]}])) == {'step-link'}
+
+
+def test_white_space_that_a_page_collapses_is_not_a_difference(contract):
+    closed = item(ask=ask('answered', outcome='Sent  today.\n'), shown=[
+        appearance('record', None, None, state='answered', control=False, text='Sent today.')])
+    still = item('b', ask=ask(), shown=[appearance(text='The  invoice is\nready.')])
+    assert assess(contract, closed, still)['accepted']
+
+
+def test_a_finding_points_at_the_text_that_is_wrong(contract):
+    report = assess(contract, item(ask=ask('answered', outcome=' ')),
+                    item('b', ask=ask(loss=loss('2027-03-02T10:00:00-06:00', what=' '))))
+    assert {f['rule']: (f['pointer'], f['observed']) for f in report['findings']} == {
+        'outcome': ('/items/0/ask/outcome', ' '), 'loss': ('/items/1/ask/loss/what', ' ')}
 
 
 def test_no_item_id_takes_a_heading_s_id_and_no_control_can_submit(contract):
