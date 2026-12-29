@@ -129,8 +129,8 @@ def test_a_number_that_no_float_holds_is_a_problem_with_its_own_file(library, tm
     export.mkdir()
     shutil.move(source, export)
     exported = library.json("import-artifact", "--file", export, "--kind", "figma-export")["artifact"]
-    assert artifact in alone and "scale.tokens.json" in draft
-    assert "scale.tokens.json" in library.json("generate", "start", "--brief", "A quiet shop", "--artifact", exported, code=2)["error"]
+    assert artifact in alone and "scale.tokens.json in " + artifact in draft
+    assert "scale.tokens.json in " + exported in library.json("generate", "start", "--brief", "A quiet shop", "--artifact", exported, code=2)["error"]
     assert problem["message"] in alone and problem["message"] in draft
     assert not list(library.project.rglob("drafts/numbers"))
     refused = library.json("revise-language", "numbers", "--changes", '{"scale": %s}' % number, code=2)
