@@ -563,6 +563,8 @@ def test_two_runs_into_one_folder_never_mix_their_files(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('change', [
+    lambda feed: feed['work'][0]['steps'][0].update(owner=['agent']),
+    lambda feed: feed['work'][0]['steps'][0].update(owner={'is': 'agent'}),
     lambda feed: feed['work'][0]['steps'][1].update(ask=['key']),
     lambda feed: feed['work'][0]['steps'][1].update(ask={'id': 'key'}),
     lambda feed: feed.update(schema='other/1'),
@@ -584,3 +586,29 @@ def test_a_malformed_feed_is_a_usage_error(tmp_path, change):
     path.write_text(json.dumps(feed), encoding='utf-8')
     result = run('check', '--feed', path)
     assert result.returncode == 2 and 'error' in json.loads(result.stdout)
+
+
+def members(value, path=()):
+    """Every path to a member or an entry, however deep."""
+    for key, child in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        yield (*path, key)
+        yield from members(child, (*path, key))
+
+
+@pytest.mark.parametrize('wrong', [['agent'], {'is': 'agent'}, None, 7])
+def test_a_wrong_type_anywhere_in_a_feed_is_a_usage_error_or_a_finding_never_a_crash(contract, tmp_path, wrong):
+    from kinbase_design.attention.render import page
+    feed, path = json.loads((ROOT/'examples/attention/feed.json').read_text(encoding='utf-8')), tmp_path/'feed.json'
+    for *parents, last in members(feed):
+        spoiled = deepcopy(feed)
+        target = spoiled
+        for key in parents:
+            target = target[key]
+        target[last] = wrong
+        path.write_text(json.dumps(spoiled), encoding='utf-8')
+        try:
+            read = attention.feed.read(path)
+        except ValueError:
+            continue
+        if attention.assess(contract, read)['accepted']:
+            assert page(contract, read) and attention.plain_text(contract, read)

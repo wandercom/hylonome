@@ -88,7 +88,7 @@ def read(path):
         for step in shaped(work.get('steps'), list, work['title'] + ' steps'):
             if not isinstance(shaped(step, dict, work['title'] + ' step').get('text'), str):
                 raise ValueError(f"{work['title']}: each step needs text")
-            if step.get('owner') not in {'person', 'agent'} or step.get('state') not in STEP_STATES:
+            if step.get('owner') not in ('person', 'agent') or step.get('state') not in STEP_STATES:
                 raise ValueError(f"{work['title']}: each step needs an owner (person or agent) and a state")
             if 'ask' in step and not is_id(step['ask']):
                 raise ValueError(f"{work['title']}: a step's ask must be an id: {ID_RULE}")
