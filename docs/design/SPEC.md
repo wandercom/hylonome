@@ -715,11 +715,14 @@ interface spends (U). [ATTENTION.md](ATTENTION.md) holds the design and its evid
 - **Facts in, level out.** A feed states what is lost and by when, what was asked, or what changes.
   `kinbase_design/attention/feed.py` assigns the level; a declared level is a violation.
 - **One place, one look, one way to answer (U).** The checker compares what was shown with the
-  contract: place, mark, copies, stale copies, and the control beside the statement.
+  contract: place, mark, copies, stale copies, and the control beside the statement. Two asks for one
+  `decision` are rejected, and an appearance that leaves out what was seen is unknown, not passed.
 - **Cost.** The checker counts reading, reading for nothing, switches, searches and hiccups.
 
 Boundaries:
 - The checker reads a feed and not a product's screens. Adopting it means that the product records
   what it showed.
+- One feed is checked at a time. That every sender's asks reach one store, with one open ask for each
+  decision, is the product's to prove.
 - The contract ships its own colors. Taking them from a language's tokens is open: each language
   would need marks that pass the same difference and contrast checks.

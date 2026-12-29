@@ -24,7 +24,10 @@ def contract():
 
 
 def item(id='a', **facts):
-    return {'id': id, 'work': 'Invoice', 'statement': 'The invoice is ready.', 'at': AT, **facts}
+    value = {'id': id, 'work': 'Invoice', 'statement': 'The invoice is ready.', 'at': AT, **deepcopy(facts)}
+    if 'ask' in value:
+        value['ask'].setdefault('decision', id)
+    return value
 
 
 def ask(state='open', **facts):
@@ -49,7 +52,7 @@ def rules(report):
 
 @pytest.mark.parametrize('facts, level, place, delivery', [
     ({'ask': ask(loss=loss('2027-03-02T17:00:00-06:00'))}, 'now', 'asks', 'interrupt'),
-    ({'ask': ask(loss=loss('2027-03-01T17:00:00-06:00'))}, 'now', 'asks', 'interrupt'),
+    ({'ask': ask(loss=loss('2027-03-03T09:00:00-06:00'))}, 'now', 'asks', 'interrupt'),
     ({'ask': ask(loss=loss('2027-03-05T17:00:00-06:00'))}, 'can-wait', 'asks', 'list'),
     ({'ask': ask()}, 'can-wait', 'asks', 'list'),
     ({'changes': 'They were about to pay the old total.'}, 'news', 'conversation', 'batch'),
@@ -73,6 +76,35 @@ def test_a_sender_cannot_declare_a_level(contract):
     assert rules(assess(contract, item(level='now'))) == {'level-declared'}
 
 
+@pytest.mark.parametrize('by', ['2027-03-01T17:00:00-06:00', AT])
+def test_a_loss_that_already_happened_never_interrupts(contract, by):
+    late = item(ask=ask(loss=loss(by)), shown=[appearance(marker='🔴', word='Now')])
+    report = assess(contract, late)
+    assert rules(report) == {'loss-elapsed', 'place', 'marker'} and report['cost']['read_for_nothing'] == 1
+    assert report['items'] == [{'id': 'a', 'level': 'record', 'delivery': 'never', 'place': 'record'}]
+    assert assess(contract, item(ask=ask('expired', outcome='The discount ended.', loss=loss(by))))['accepted']
+
+
+def test_one_decision_interrupts_once_whoever_asks_and_in_whatever_words(contract):
+    urgent = ask(decision='invoice-7', loss=loss('2027-03-02T12:00:00-06:00'))
+    report = assess(contract, item('chat', statement='Shall the bill go out today?', ask=ask(decision='invoice-7')),
+                    item('list', ask=urgent), item('mail', statement='Approve invoice 7.', ask=urgent))
+    assert not report['accepted'] and 'one-decision' in rules(report)
+    assert [i['id'] for i in report['items'] if i['delivery'] != 'never'] == ['list']
+
+
+def test_an_answered_decision_is_not_asked_again_but_a_closed_ask_can_be_replaced(contract):
+    again = item('b', ask=ask(decision='invoice-7'))
+    answered = assess(contract, again, item(ask=ask('answered', decision='invoice-7', outcome='Sent.')))
+    assert rules(answered) == {'one-decision'} and {i['delivery'] for i in answered['items']} == {'never'}
+    assert assess(contract, again, item(ask=ask('replaced', decision='invoice-7', outcome='Asked again as b.')))['accepted']
+
+
+def test_an_ask_without_a_decision_id_cannot_be_told_from_a_repeat(contract):
+    for decision in (None, ' ', ['invoice-7']):
+        assert rules(assess(contract, item(ask=ask(decision=decision)))) == {'decision'}
+
+
 def test_crowding_the_top_level_is_sent_back_for_review(contract):
     urgent = [item(f'u{n}', ask=ask(loss=loss('2027-03-02T12:00:00-06:00'))) for n in range(2)]
     crowded = assess(contract, *urgent)
@@ -89,7 +121,17 @@ def test_order_is_level_then_loss_then_age_and_new_items_do_not_move_old_ones(co
 
 
 def appearance(place='asks', marker='🔶', word='Can wait', **seen):
-    return {'place': place, 'marker': marker, 'word': word, **seen}
+    return {'place': place, 'marker': marker, 'word': word, 'state': 'open', 'control': True,
+            'text': 'The invoice is ready.', **seen}
+
+
+@pytest.mark.parametrize('member', ['control', 'state', 'text'])
+def test_what_nobody_observed_is_unknown_and_does_not_pass(contract, member):
+    seen = appearance()
+    del seen[member]
+    report = assess(contract, item(ask=ask(), shown=[seen]))
+    assert not report['accepted'] and rules(report) == {'unobserved'}
+    assert (report['cost']['unknown'], report['cost']['searches']) == (1, 0)
 
 
 @pytest.mark.parametrize('facts, shown, expected', [
@@ -141,7 +183,13 @@ def test_every_other_way_to_put_an_ask_collapses_into_one(contract, kind, ask_fa
     ({'form': 'act', 'open': 'Open key settings'}, {'answer-form'}),
     ({'form': 'choose', 'options': []}, {'answer-options'}),
     ({'form': 'choose', 'options': [{'label': f'Plan {n}'} for n in range(5)]}, {'answer-options'}),
-    ({'form': 'choose', 'options': [{'label': 'Send it'}, {'label': 'Send it'}]}, {'answer-options'}),
+    ({'form': 'choose', 'options': [{'label': 'Send it'}, {'label': 'Send it'}]}, {'answer-label'}),
+    ({'form': 'choose', 'options': [{'label': 'Send it'}, {'label': ' send  \u200bit '}]}, {'answer-label'}),
+    ({'form': 'act', 'open': 'Open key settings', 'done': 'Open key settings'}, {'answer-label'}),
+    ({'form': 'choose', 'options': [{'label': ['Send it']}, {'label': {}}]}, {'answer-label'}),
+    ({'form': 'choose', 'options': [{'label': '\u200b'}]}, {'answer-label'}),
+    ({'form': 'choose', 'options': ['Send it']}, {'answer-options'}),
+    ({'form': ['choose']}, {'answer-form'}),
     ({'form': 'choose', 'options': [{'label': 'Yes'}, {'label': 'Keep it'}]}, {'answer-label'}),
     ({'form': 'choose', 'options': [{'label': 'x'*33}]}, {'answer-label'}),
 ])
@@ -163,7 +211,7 @@ def test_text_that_makes_a_person_read_to_learn_it_was_optional(contract, facts,
 
 
 def test_one_record_per_ask_and_one_reply_per_question(contract):
-    assert rules(assess(contract, item(ask=ask()), item(ask=ask()))) == {'one-record'}
+    assert rules(assess(contract, item(ask=ask()), item(ask=ask()))) == {'one-record', 'one-decision'}
     assert rules(assess(contract, item('a', replies_to='q'), item('b', replies_to='q'))) == {'one-reply'}
 
 
@@ -178,12 +226,13 @@ def test_work_waiting_on_a_person_has_something_to_press(contract):
 def test_cost_counts_reading_switching_searching_and_hiccups(contract):
     report = assess(contract,
                     item('answered', ask=ask('answered', outcome='Sent.'),
-                         shown=[appearance('conversation', '🔴', 'Now', state='open', control=False)]),
+                         shown=[appearance('conversation', '🔴', 'Now', control=False)]),
                     item('progress', shown=[{'place': 'conversation', 'text': 'four five'}]),
                     item('news', changes='x', shown=[appearance('conversation', '🟦', 'News', text='six')]),
                     item('pressed', ask=ask(), presses=3, shown=[appearance(control=True)]),
                     item('kept', shown=[{'place': 'record', 'text': 'never read'}]))
-    assert report['cost'] == {'read': 4, 'words': 11, 'read_for_nothing': 2, 'switches': 1, 'searches': 1, 'hiccups': 2}
+    assert report['cost'] == {'read': 4, 'words': 11, 'read_for_nothing': 2, 'switches': 1, 'searches': 1, 'hiccups': 2,
+                              'unknown': 0}
 
 
 def test_shipped_contract_passes_its_own_checks(contract):
@@ -253,6 +302,32 @@ def test_untrusted_text_is_escaped(contract):
     assert '<script>' not in markup and '&lt;script&gt;' in markup
 
 
+def widest(contract):
+    """A feed the checker accepts, with the longest unbroken text each field allows."""
+    options = [{'label': letter*contract['limits']['label_characters']} for letter in 'WMNH']
+    words = {'form': 'words', 'prompt': 'P'*80, 'why': 'Theirs.', 'submit': 'W'*32}
+    return {'schema': attention.feed.SCHEMA, 'at': AT, 'items': [
+        item('choose', work='W'*80, statement='W'*160, ask={'state': 'open', 'loss': loss('2027-03-02T12:00:00-06:00', 'W'*80),
+                                                           'answer': {'form': 'choose', 'options': options}}),
+        item('words', statement='W'*160, ask={'state': 'open', 'answer': words}),
+        item('closed', ask=ask('answered', outcome='W'*160))],
+        'work': [{'title': 'W'*80, 'steps': [{'text': 'W'*160, 'owner': 'agent', 'state': 'next'}]}]}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize('width', [320, 390, 1440])
+def test_the_longest_accepted_text_fits_the_screen(contract, page, width):
+    from kinbase_design.attention.render import page as markup
+    feed = widest(contract)
+    assert attention.assess(contract, feed)['accepted']
+    page.set_viewport_size({'width': width, 'height': 800})
+    page.set_content(markup(contract, feed))
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    outside = page.locator('article *').evaluate_all(
+        'nodes => nodes.filter(n => { const r = n.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth; }).length')
+    assert outside == 0 and page.get_by_role('button').count() == 5
+
+
 def test_an_empty_list_says_so_only_where_a_person_looks_for_asks(contract):
     text = attention.plain_text(contract, {'at': AT, 'work': [], 'items': []})
     assert text.count('Nothing needs you.') == 1 and text.startswith('NEEDS YOU\n\nNothing needs you.')
@@ -275,6 +350,10 @@ def test_a_rejected_feed_is_reported_and_not_drawn(tmp_path):
     lambda feed: feed['items'][0].update(statement=' '),
     lambda feed: feed['items'][0]['ask'].update(state='pending'),
     lambda feed: feed['work'][0]['steps'][0].pop('owner'),
+    lambda feed: feed['items'][0].update(ask=['open']),
+    lambda feed: feed['items'][0].update(shown=[{'place': 'asks', 'text': 7}]),
+    lambda feed: feed['items'][0]['ask'].update(loss={'what': 'the date'}),
+    lambda feed: feed.update(items={}),
 ])
 def test_a_malformed_feed_is_a_usage_error(tmp_path, change):
     feed = json.loads((ROOT/'examples/attention/feed.json').read_text(encoding='utf-8'))

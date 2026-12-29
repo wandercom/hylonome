@@ -2,13 +2,14 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
+import unicodedata
 from ..findings import Finding, location, pointer
 from ..storage import read_json
 from . import contract as contracts
 
 SCHEMA = 'kinbase-attention/1'
 KINDS = ('ask', 'replies_to', 'changes')
-ASK_STATES = ('open', 'answered', 'withdrawn', 'replaced')
+ASK_STATES = ('open', 'answered', 'withdrawn', 'replaced', 'expired')
 NUMBERED = re.compile(r'(?m)^\s*\d+[.)]\s')
 STEP_STATES = ('done', 'doing', 'next')
 
@@ -23,27 +24,56 @@ def moment(value, name):
     return parsed
 
 
+def as_seen(text):
+    """Text as a person tells it apart on a screen: no invisible characters, one space, no case."""
+    plain = unicodedata.normalize('NFKC', text)
+    plain = ''.join(c for c in plain if unicodedata.category(c) != 'Cf')
+    return ' '.join(plain.split()).casefold()
+
+
+def shaped(value, kind, name):
+    if not isinstance(value, kind):
+        raise ValueError(f"{name} must be {'an object' if kind is dict else 'a list'}")
+    return value
+
+
 def read(path):
     feed = read_json(Path(path))
     if not isinstance(feed, dict) or feed.get('schema') != SCHEMA:
         raise ValueError('Expected an attention feed with schema ' + SCHEMA)
     feed = {'items': [], 'work': [], **feed}
     moment(feed.get('at'), 'at')
-    for item in feed['items']:
+    for item in shaped(feed['items'], list, 'items'):
+        shaped(item, dict, 'Every item')
         for member in ('id', 'work', 'statement'):
-            if not isinstance(item.get(member), str) or not item[member].strip():
+            if not isinstance(item.get(member), str) or not as_seen(item[member]):
                 raise ValueError(f'Every item needs text in {member}')
         moment(item.get('at'), item['id'] + ' at')
-        ask = item.get('ask')
-        if ask is not None and ask.get('state') not in ASK_STATES:
+        for shown in shaped(item.get('shown', []), list, item['id'] + ' shown'):
+            if not isinstance(shaped(shown, dict, item['id'] + ' shown entry').get('text', ''), str):
+                raise ValueError(item['id'] + ' shown text must be text')
+        if not isinstance(item.get('replies_to', ''), str) or type(item.get('presses', 0)) is not int:
+            raise ValueError(item['id'] + ' needs text in replies_to and a whole number in presses')
+        if 'ask' not in item:
+            continue
+        ask = shaped(item['ask'], dict, item['id'] + ' ask')
+        if ask.get('state') not in ASK_STATES:
             raise ValueError(f"{item['id']} ask state must be one of: " + ', '.join(ASK_STATES))
-        if ask and ask.get('loss'):
-            moment(ask['loss'].get('by'), item['id'] + ' loss by')
-    for work in feed['work']:
-        for step in work['steps']:
+        if 'loss' in ask:
+            moment(shaped(ask['loss'], dict, item['id'] + ' loss').get('by'), item['id'] + ' loss by')
+    for work in shaped(feed['work'], list, 'work'):
+        if not isinstance(shaped(work, dict, 'Every work').get('title'), str):
+            raise ValueError('Every work needs text in title')
+        for step in shaped(work.get('steps'), list, work['title'] + ' steps'):
+            if not isinstance(shaped(step, dict, work['title'] + ' step').get('text'), str):
+                raise ValueError(f"{work['title']}: each step needs text")
             if step.get('owner') not in {'person', 'agent'} or step.get('state') not in STEP_STATES:
                 raise ValueError(f"{work['title']}: each step needs an owner (person or agent) and a state")
     return feed
+
+
+def loss_time(ask):
+    return moment(ask['loss']['by'], 'by') if ask.get('loss') else None
 
 
 def level_of(contract, item, at):
@@ -52,9 +82,10 @@ def level_of(contract, item, at):
     if ask:
         if ask['state'] != 'open':
             return 'record'
-        loss = ask.get('loss')
-        window = timedelta(hours=contract['limits']['now_within_hours'])
-        return 'now' if loss and loss.get('what') and moment(loss['by'], 'by') <= at + window else 'can-wait'
+        by, window = loss_time(ask), timedelta(hours=contract['limits']['now_within_hours'])
+        if by and by <= at:
+            return 'record'  # What would be lost is already lost, so nothing here is worth an interruption.
+        return 'now' if by and ask['loss'].get('what') and by <= at + window else 'can-wait'
     if item.get('replies_to'):
         return 'reply'
     return 'news' if item.get('changes') else 'record'
@@ -79,32 +110,64 @@ def ordered(contract, feed):
         pair[1]['ask']['loss']['by'] if pair[0] == 'now' else pair[1]['at'], 'at')))
 
 
+def repeated(placed):
+    """Asks that put a decision to the person again, each with the id of the one that stands.
+
+    The answered one stands, then the most urgent, then the oldest, so a repeat never hides a loss.
+    """
+    asks = [item for _, item in placed if item.get('ask') and item['ask']['state'] in {'open', 'answered'}]
+    standing, again = {}, {}
+    for item in sorted(asks, key=lambda item: item['ask']['state'] != 'answered'):
+        decision = item['ask'].get('decision')
+        if isinstance(decision, str) and standing.setdefault(decision, item) is not item:
+            again[id(item)] = standing[decision]['id']
+    return again
+
+
 def answer_findings(contract, ask, at, add):
-    answer = ask.get('answer') or {}
-    form, rule = answer.get('form'), contract['answers'].get(answer.get('form'))
+    answer = ask['answer'] if isinstance(ask.get('answer'), dict) else {}
+    form = answer.get('form')
+    rule = contract['answers'].get(form) if isinstance(form, str) else None
     if rule is None:
         add('answer-form', [*at, 'answer', 'form'], 'one of: ' + ', '.join(contract['answers']),
             'Every answer is a button. Radio buttons, checkboxes and typed replies take two steps for one choice.')
         return
-    labels = [option.get('label') for option in answer.get('options', [])]
+    options = answer.get('options', [])
+    if not isinstance(options, list) or not all(isinstance(option, dict) for option in options):
+        add('answer-options', [*at, 'answer', 'options'], 'a list of objects, each with a label', rule['use'])
+        return
+    labels = [option.get('label') for option in options]
     if rule['options']:
         low, high = rule['options']
         if not low <= len(labels) <= high:
             add('answer-options', [*at, 'answer', 'options'], f'{low} to {high} options', rule['use'])
-    if len(set(labels)) != len(labels):
-        add('answer-options', [*at, 'answer', 'options'], 'different labels', 'Two buttons read the same.')
     required = {'choose': (), 'words': ('prompt', 'why', 'submit'), 'act': ('open', 'done')}[form]
     for member in required:
-        if not answer.get(member):
+        if not isinstance(answer.get(member), str) or not as_seen(answer[member]):
             add('answer-form', [*at, 'answer', member], member + ' text', rule['use'], 'missing')
     pressed = [([*at, 'answer', 'options', i, 'label'], label) for i, label in enumerate(labels)]
     pressed += [([*at, 'answer', member], answer[member]) for member in ('submit', 'open', 'done') if answer.get(member)]
+    seen = set()
     for where, label in pressed:
-        if not isinstance(label, str) or not label.strip() or len(label) > contract['limits']['label_characters']:
+        plain = as_seen(label) if isinstance(label, str) else ''
+        if not plain or len(label) > contract['limits']['label_characters']:
             add('answer-label', where, f"1 to {contract['limits']['label_characters']} characters", 'A label is read before the press.')
-        elif label.strip().lower() in contract['phrases']['vague_labels']:
+        elif plain in seen:
+            add('answer-label', where, 'a label that reads differently from the others',
+                'Two buttons look the same, so the person cannot tell which one they are pressing.')
+        elif plain.strip('.!') in contract['phrases']['vague_labels']:
             add('answer-label', where, 'the act itself, such as "Send the invoice"',
                 'A label that only agrees sends the person back to reread the statement.')
+        seen.add(plain)
+
+
+def unobserved(item, shown):
+    """What an appearance of an ask leaves out, and so cannot vouch for."""
+    if not item.get('ask'):
+        return []
+    known = {'text': 'text' in shown, 'state': shown.get('state') in ASK_STATES,
+             'control': item['ask']['state'] != 'open' or isinstance(shown.get('control'), bool)}
+    return [member for member, ok in known.items() if not ok]
 
 
 def shown_findings(contract, level, item, at, add):
@@ -116,6 +179,9 @@ def shown_findings(contract, level, item, at, add):
         if shown.get('place') != definition['place']:
             add('place', [*where, 'place'], definition['place'],
                 f"{level} is always in {definition['place']}; a person looks for it there.")
+        for member in unobserved(item, shown):
+            add('unobserved', [*where, member], f'what was shown in {member}',
+                'An ask that was shown passes only on evidence of what the person saw.', 'missing')
         if state and shown.get('state', state) != state:
             add('stale', [*where, 'state'], state, 'This copy still says something the ask itself no longer says.')
         expected = (marker['plain'], marker['word']) if marker else (None, None)
@@ -133,7 +199,7 @@ def shown_findings(contract, level, item, at, add):
 def cost(contract, feed, placed):
     """Counts of what a person was put through. Deliberately not converted to minutes."""
     homes = {level['id']: level for level in contract['levels']}
-    result = {'read': 0, 'words': 0, 'read_for_nothing': 0, 'switches': 0, 'searches': 0, 'hiccups': 0}
+    result = {'read': 0, 'words': 0, 'read_for_nothing': 0, 'switches': 0, 'searches': 0, 'hiccups': 0, 'unknown': 0}
     for level, item in placed:
         ask = item.get('ask')
         result['hiccups'] += max(0, item.get('presses', 0) - 1)
@@ -142,9 +208,11 @@ def cost(contract, feed, placed):
             result['read'] += 1
             result['words'] += len(shown.get('text', item['statement']).split())
             stale = ask and shown.get('state', ask['state']) != ask['state']
-            result['read_for_nothing'] += bool(index or stale or homes[level]['delivery'] == 'never' and not ask)
+            result['read_for_nothing'] += bool(index or stale or homes[level]['delivery'] == 'never'
+                                               and (not ask or ask['state'] == 'open'))
             result['switches'] += bool(ask and shown['place'] != 'asks')
             result['searches'] += bool(ask and shown.get('control') is False)
+            result['unknown'] += bool(unobserved(item, shown))
     return result
 
 
@@ -159,6 +227,7 @@ def assess(contract, feed, file='feed.json'):
 
     placed = ordered(contract, feed)
     levels = {id(item): level for level, item in placed}
+    again = repeated(placed)
     ids, questions = {}, {}
     for index, item in enumerate(feed['items']):
         at, level = ['items', index], levels[id(item)]
@@ -187,13 +256,24 @@ def assess(contract, feed, file='feed.json'):
             if not item.get('ask') and (typed or any(phrase in lowered for phrase in phrases['asks_in_prose'])):
                 add('ask-in-prose', text_at, 'an ask with an answer form, in the asks place',
                     'The person has to act, but there is nothing here to press.')
-            if item.get('ask') and (typed or len(NUMBERED.findall(text)) > 1 or text != item['statement']):
+            if item.get('ask') and (typed or len(NUMBERED.findall(text)) > 1
+                                    or item['ask']['state'] == 'open' and text != item['statement']):
                 add('answer-in-text', text_at, 'the statement alone, beside its own buttons',
                     'An ask is not buried in a longer text, and it has no second way to answer it.')
         ask = item.get('ask')
+        if ask:
+            if not isinstance(ask.get('decision'), str) or not as_seen(ask['decision']):
+                add('decision', [*at, 'ask', 'decision'], 'the id of the decision itself, shared by everyone who may ask for it',
+                    'Two senders can ask for one decision under different item ids and in different words.', 'missing')
+            if id(item) in again:
+                add('one-decision', [*at, 'ask', 'decision'], f'no other record beside {again[id(item)]}',
+                    'The same decision reaches the person again. Close this one as replaced or withdrawn.')
         if ask and ask['state'] == 'open':
             if ask.get('loss') and not ask['loss'].get('what'):
                 add('loss', [*at, 'ask', 'loss'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
+            if ask.get('loss') and loss_time(ask) <= moment(feed['at'], 'at'):
+                add('loss-elapsed', [*at, 'ask', 'loss', 'by'], 'a time still to come, or the ask closed as expired',
+                    'The loss has happened. Close the ask, and open a new one only if something can still be saved.')
             answer_findings(contract, ask, [*at, 'ask'], add)
         elif ask and not ask.get('outcome'):
             add('outcome', [*at, 'ask'], 'one line saying what was decided', 'A closed ask collapses into its answer.', 'missing')
@@ -212,7 +292,8 @@ def assess(contract, feed, file='feed.json'):
             'accepted': not any(f['type'] in {'missing', 'violation'} for f in findings),
             'needs_review': sum(f['type'] == 'needs-review' for f in findings),
             'counts': counts, 'cost': cost(contract, feed, placed),
-            'items': [{'id': item['id'], 'level': level, 'delivery': delivery_of(contract, level, feed.get('quiet') is True),
+            'items': [{'id': item['id'], 'level': level,
+                       'delivery': 'never' if id(item) in again else delivery_of(contract, level, feed.get('quiet') is True),
                        'place': next(e['place'] for e in contract['levels'] if e['id'] == level)} for level, item in placed],
             'findings': findings}
 

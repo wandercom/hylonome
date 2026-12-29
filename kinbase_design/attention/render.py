@@ -64,7 +64,7 @@ PAGE = '''<!doctype html>
 @media (prefers-color-scheme:dark){:root{--page:{{ dark[0] }};--card:{{ dark[1] }};--ink:#f2f2f4;--soft:#b9b9c2;--line:#4a4a52;
 {% for level in marked %}--{{ level.id }}:{{ level.marker.dark }};{% endfor %}}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
+body{margin:0;overflow-wrap:anywhere;background:var(--page);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
 main{max-width:44rem;margin:auto;padding:1.5rem 1rem 4rem}
 section{margin-block-end:2.5rem}
 h2{font-size:1.25rem;margin:0 0 .75rem}
@@ -76,7 +76,7 @@ article{background:var(--card);border:1px solid var(--line);border-radius:.5rem;
 .mark.fill{background:var(--level);color:var(--card);border-radius:.25rem;padding:.05rem .5rem}
 .soft,.quiet{color:var(--soft)}
 form{display:flex;flex-wrap:wrap;gap:.5rem;margin-block-start:.75rem;align-items:center}
-button,input[type=text]{font:inherit;color:inherit;background:var(--card);border:1px solid var(--soft);border-radius:.375rem;padding:.5rem .875rem;min-height:2.75rem}
+button,input[type=text]{font:inherit;color:inherit;background:var(--card);border:1px solid var(--soft);border-radius:.375rem;padding:.5rem .875rem;min-height:2.75rem;min-width:0;max-width:100%}
 label{display:inline-flex;gap:.5rem;align-items:center;min-height:2.75rem;margin-inline-end:.5rem}
 label.field{flex:1 1 100%;flex-direction:column;align-items:stretch}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}

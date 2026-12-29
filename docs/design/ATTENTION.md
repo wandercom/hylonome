@@ -21,7 +21,7 @@ and checked by `kinbase-design attention`.
 
 | Level | It is this when | Place | Arrives | Mark |
 | --- | --- | --- | --- | --- |
-| Now | The person has to act, and something named is lost by a named time in the next 24 hours | Needs you | Interrupts | 🔴 filled circle, "Now" |
+| Now | The person has to act, and something named is lost by a named time that is still to come, in the next 24 hours | Needs you | Interrupts | 🔴 filled circle, "Now" |
 | Can wait | The person has to act, and waiting loses nothing in that time | Needs you | Listed, no interruption | 🔶 diamond, "Can wait" |
 | News | Nobody asked, and it changes what the person does next | Conversation | In batches, held while the person is off | 🟦 square, "News" |
 | Reply | It answers a question the person asked | Conversation, where they asked | At once, one time | None |
@@ -36,6 +36,9 @@ survives a monochrome screen, a color vision deficiency and a plain-text channel
 inside Now, the earliest loss is first; everywhere else, the oldest is first, so an item never
 moves because another one arrived.
 
+A loss that has already happened interrupts nobody. The ask is closed as `expired`, with its outcome,
+and a new ask is opened only if something can still be saved. Until then `loss-elapsed` rejects it.
+
 ## Places
 
 - **Needs you** is the only place with controls. It holds the asks, and it is the only place
@@ -44,6 +47,15 @@ moves because another one arrived.
   can't take itself back, so a copy goes on asking after the ask was answered.
 - **Record** is the work's own page. A step that belongs to the person looks different from an
   agent's steps, and while it is due it links to an open ask.
+
+One decision has one ask. Every ask carries a `decision`, the id of the thing being decided this time,
+and every sender that may ask for it uses the same id. Two asks with one decision are rejected
+(`one-decision`), whatever their own ids and wording, and only one is delivered: the answered one
+stands, then the most urgent, then the oldest.
+
+The checker sees one feed, so on its own it can't promise this across senders. The product that shows
+the asks has to: all senders write to one store, the store holds one open ask for each decision, and
+the feed that is checked comes from that store. A product that can't show this doesn't meet the contract.
 
 A permission request, a draft waiting to be sent and a question are all asks, whichever part of a
 product raised them.
@@ -70,6 +82,8 @@ what each one becomes:
 | A text field for a known answer | `answer-form` | A button for each choice |
 | A statement here and its button elsewhere | `control-with-statement` | Both, together, in Needs you |
 | In the conversation, or in both places | `place`, `one-appearance` | Once, in Needs you |
+| The same decision from two senders, in different words | `one-decision` | One ask |
+| Two buttons that read the same | `answer-label` | Labels that differ by more than spaces or capitals |
 | "Yes", "OK", "Confirm" | `answer-label` | The act itself: "Send the invoice" |
 
 ## Cost
@@ -82,6 +96,8 @@ here supports a conversion.
 - `switches`: asks met outside the place where they are answered.
 - `searches`: asks shown without their control.
 - `hiccups`: presses after the first that one answer took.
+- `unknown`: asks shown with no record of their text, state or control. Such a feed isn't accepted
+  (`unobserved`), because a zero under `searches` would only mean that nobody looked.
 
 A reply counts. So does an apology for an earlier message.
 
@@ -147,7 +163,10 @@ under each simulated deficiency, in light and in dark.
 - The facts are only as honest as the sender. A named loss can be invented. `now-crowded` asks for a
   review; it can't tell a true loss from a false one.
 - The checks read a feed. They don't look at a product's screens, and they can't tell whether a
-  statement is clear.
+  statement is clear. `control: true` is the product's word that the answer was beside the statement.
+- Two senders that make up different decision ids for one decision pass as two. The checker doesn't
+  guess from the wording.
+- The buttons on the rendered page are a picture. They show where an answer goes, not that it arrives.
 - Phrase checks are English and literal. They catch the common wording, not every rewording.
 - Color difference is computed with a simulation of full deficiency. No person with a color vision
   deficiency has tried the marks, and nobody has been timed using this design.
