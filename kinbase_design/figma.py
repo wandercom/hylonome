@@ -140,7 +140,14 @@ def snapshot(workspace, file_key, version=None, api=None, nodes=(), variables=Fa
     for name, data, _ in parts:
         if len(data) > MAX_UPLOAD_BYTES:
             raise ValueError(f'Figma {name} exceeds upload limit')
-    children = [{'artifact': import_bytes(workspace, data, name, kind), 'location': name} for name, data, kind in parts]
+    children = []
+    for name, data, kind in parts:
+        try:
+            children.append({'artifact': import_bytes(workspace, data, name, kind), 'location': name})
+        except ValueError as exc:  # An earlier copy is damaged. Only the file's own tokens, stored first, are required.
+            if name == 'tokens.json':
+                raise
+            gaps.append(f'{name}: {exc}')
     selection = {'source_nodes': source_nodes} if source_nodes else {}
     artifact = import_bundle(workspace, files,
                              'figma-export', {'children': children, 'source': {'provider': 'figma',

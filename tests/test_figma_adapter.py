@@ -206,6 +206,35 @@ def png():
     Image.new("RGB", (4, 4), (255, 0, 0)).save(data, format="PNG")
     return data.getvalue()
 
+COLORS = json.dumps({"meta": {"variables": {f"c{number}": {"name": f"color {number}", "resolvedType": "COLOR",
+    "valuesByMode": {"light": {"r": 0, "g": 0, "b": 1}}} for number in range(40)}}}).encode()
+EVERYTHING = {"/images/example?": b'{"images": {"1:2": "https://figma.com/drawn.png"}}', "drawn.png": png(), "/variables/local": COLORS}
+
+def test_unreadable_comments_leave_no_image_or_colors_behind(tmp_path):
+    asked = {"nodes": ["1:2"], "variables": True, "comments": True}
+    with pytest.raises(ValueError, match="Figma returned"):
+        snapshot(tmp_path, "example", "42", answering(**EVERYTHING, **{"/comments": b"not JSON"}), **asked)
+    assert not list(tmp_path.iterdir())
+    whole = snapshot(tmp_path, "example", "42", answering(**EVERYTHING, **{"/comments": b'{"comments": []}'}), **asked)
+    assert len(metadata(tmp_path, whole["artifact"])["details"]["children"]) == 3
+
+@pytest.mark.parametrize("damaged", ["tokens.json", "render-313a32.png", "variable-colors.json"])
+def test_a_damaged_earlier_copy_is_a_gap_unless_it_holds_the_tokens_of_the_file(tmp_path, damaged):
+    first, later, asked = tmp_path/"first", tmp_path/"later", {"nodes": ["1:2"], "variables": True}
+    children = metadata(first, snapshot(first, "example", "42", answering(**EVERYTHING), **asked)["artifact"])["details"]["children"]
+    copy = later/"artifacts"/next(child["artifact"] for child in children if child["location"] == damaged)
+    copy.mkdir(parents=True)
+    (copy/"original").write_bytes(b"damaged")
+    if damaged == "tokens.json":
+        with pytest.raises(ValueError, match="mismatch"):
+            snapshot(later, "example", "42", answering(**EVERYTHING), **asked)
+        assert list((later/"artifacts").iterdir()) == [copy]
+    else:
+        result = snapshot(later, "example", "42", answering(**EVERYTHING), **asked)
+        left = metadata(later, result["artifact"])["details"]
+        assert any(gap.startswith(damaged) and "mismatch" in gap for gap in left["gaps"])
+        assert {child["location"] for child in left["children"]} == {child["location"] for child in children} - {damaged}
+
 @pytest.mark.parametrize("image, limit", [(png(), 10), (b"not an image", 10**6), (png()[:40], 10**6)], ids=["too-long", "no-image", "cut-short"])
 def test_an_unusable_image_stops_the_pull(tmp_path, monkeypatch, image, limit):
     monkeypatch.setattr("kinbase_design.figma_extra.MAX_UPLOAD_BYTES", limit)
@@ -216,8 +245,7 @@ def test_an_unusable_image_stops_the_pull(tmp_path, monkeypatch, image, limit):
 
 @pytest.mark.parametrize("limit", ["artifacts.bundle.ARTIFACT_MAX_BYTES", "figma.MAX_UPLOAD_BYTES"])
 def test_a_pull_that_is_too_large_as_a_whole_stores_nothing(tmp_path, monkeypatch, limit):
-    colors = {f"c{number}": {"name": f"color {number}", "resolvedType": "COLOR", "valuesByMode": {"light": {"r": 0, "g": 0, "b": 1}}} for number in range(40)}
-    api = answering(**{"/variables/local": json.dumps({"meta": {"variables": colors}}).encode()})
+    api = answering(**EVERYTHING)
     with monkeypatch.context() as patch:
         patch.setattr("kinbase_design." + limit, 1500)  # The tokens of the file itself fit.
         with pytest.raises(ValueError, match="exceeds"):
