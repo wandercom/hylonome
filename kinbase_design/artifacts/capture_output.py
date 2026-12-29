@@ -1,5 +1,6 @@
 """Immutable capture publication and the public capture.json projection."""
 import json
+from ..storage import parse_json
 from .media import image_format
 from . import read_artifact
 from .bundle import import_bundle
@@ -21,7 +22,7 @@ def publish_capture(workspace,files,pages,problems,assets):
                 old=view[source]
                 if old!=paths[field]:files[paths[field]]=files.pop(old)
                 view[source]=paths[field]
-            data=json.loads(files[paths['styles']]);queries.update(data.get('media_queries',[]))
+            data=parse_json(files[paths['styles']]);queries.update(data.get('media_queries',[]))
             notes.extend({'url':page['url'],'page':page['id'],'width':view['width'],'message':note} for note in data.get('notes',[]))
             if data.get('stats'):stats.append({'page':page['id'],'width':view['width'],**data['stats']})
             for face in data.get('font_faces',[]):

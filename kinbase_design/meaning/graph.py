@@ -12,7 +12,7 @@ from .. import kinbase
 from ..config import MEANING_MAX_NOTE, KINBASE_FEEDBACK_LENGTH
 from ..findings import pointer
 from ..ingest.documents import read_document, write_document
-from ..storage import identifier, inside, write_json
+from ..storage import identifier, inside, parse_json, write_json
 from .lexicon import ground, pressure, propose as propose_meaning, segments, MEMBERS
 from .sources import read, holdable, BASE
 
@@ -91,7 +91,7 @@ def discover(workspace, vocabulary, corpus, artifact_ids, only=()):
 
 def decisions(workspace, corpus):
     path = inside(folder(workspace, corpus), 'decisions.jsonl')
-    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+    return [parse_json(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
 
 
 def certification(workspace, corpus):

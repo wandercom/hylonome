@@ -1,5 +1,4 @@
 """No-JavaScript generate journey; every POST calls the CLI's application operation."""
-import json
 import mimetypes
 from .. import generate
 from ..artifacts import import_bytes
@@ -7,7 +6,7 @@ from ..checks import CheckUnavailable
 from ..generate.sessions import read,folder,choices,effective
 from ..ingest import summary,save_draft
 from ..ingest.staging import folder as draft_folder
-from ..storage import inside,identifier
+from ..storage import inside,identifier,parse_json
 from .ingest import fields
 
 
@@ -50,7 +49,7 @@ def handle(library,workspace,environ,segments,query,html):
     if action=='interview':
         if method=='POST':
             data=fields(environ)
-            answers=json.loads(data['answers'][0]) if 'answers' in data else {d:json.loads(v[0]) for d,v in data.items()}
+            answers=parse_json(data['answers'][0]) if 'answers' in data else {d:parse_json(v[0]) for d,v in data.items()}
             generate.interview(workspace,session,answers);return redirect(base+'/moodboard')
         return page('generate-interview.html',title='Visual interview',state=state,questions=generate.interview_samples(library,workspace,session))
     if action=='moodboard':

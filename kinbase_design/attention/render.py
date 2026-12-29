@@ -139,7 +139,7 @@ def page(contract, feed):
     return environment.from_string(PAGE).render(
         groups=groups(contract, feed), feed=feed, record=contracts.home(contract, 'record'), asks=open_asks(contract, feed), shapes=contracts.SHAPES, steps=contract['steps'],
         markers={level['id']: level['marker'] for level in contract['levels']},
-        marked=[level for level in contract['levels'] if level['marker'] and level['id'] in contracts.LEVELS],
+        marked=[level for level in contract['levels'] if level['marker']],
         light=contract['surfaces']['light'], dark=contract['surfaces']['dark'])
 
 

@@ -94,11 +94,12 @@ def malformed(contract):
         return wrong
     ids = [level.get('id') for level in parts['levels'] if isinstance(level, dict)]
     need(all(ids.count(id) == 1 for id in LEVELS), ['levels'], 'each of these once: ' + ', '.join(LEVELS))
+    # Facts assign every item one of these five, so nothing would ever put an item in another level.
     for index, level in enumerate(parts['levels']):
         at = ['levels', index]
         if not need(isinstance(level, dict), at, 'an object'):
             continue
-        members(level, at, one_word, 'text without spaces', ['id'])
+        members(level, at, lambda value: isinstance(value, str) and value in LEVELS, 'one of: ' + ', '.join(LEVELS), ['id'])
         members(level, at, says, 'text', ['place', 'delivery'])
         if says(level.get('delivery')) and level.get('id') in LEVELS:
             means = DELIVERY[level['id']]

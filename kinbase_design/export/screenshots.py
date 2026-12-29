@@ -6,6 +6,7 @@ from ..artifacts.bundle import read_member
 from ..artifacts.capture import public_url, widths
 from ..artifacts.runtime import run_job
 from ..config import ingest_config
+from ..storage import parse_json
 
 
 def injected_css(files, adapter):
@@ -26,7 +27,7 @@ def screenshots(workspace, urls, files, adapter):
     result=run_job('kinbase_design.artifacts.capture_worker',{
         'workspace':str(workspace),'urls':urls,'widths':widths(settings.widths),
         'settings':settings.to_dict(),'injected_css':injected_css(files,adapter)})
-    captured=json.loads(read_member(workspace,result['artifact'],'capture.json'))
+    captured=parse_json(read_member(workspace,result['artifact'],'capture.json'))
     pairs=[];images={}
     for page in captured['pages']:
         for view in page['views']:

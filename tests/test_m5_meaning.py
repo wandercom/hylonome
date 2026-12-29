@@ -112,6 +112,23 @@ def test_only_root_and_theme_scopes_define_tokens(library, tmp_path):
     assert set(by_subject(filtered)) == {"css.color-bg-base", "css.color-text-red"}
 
 
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "-Infinity", "1" + "0" * 400],
+                         ids=["large", "large-negative", "infinity", "large-integer"])
+def test_a_number_that_no_float_holds_is_a_problem_with_its_own_file(library, tmp_path, number):
+    source = tmp_path / "scale.tokens.json"
+    source.write_text('{"scale": {"$type": "number", "$value": %s}}' % number, encoding="utf-8")
+    artifact = library.json("import-artifact", "--file", source, "--kind", "dtcg")["artifact"]
+    good = library.json("import-artifact", "--file", SOURCE / "tokens.css", "--kind", "css")["artifact"]
+    result = meaning(library, "discover", "--corpus", CORPUS, "--from", artifact, "--from", good)
+    problem, = result["problems"]
+    assert problem["artifact"] == artifact and problem["message"].startswith("Invalid JSON number " + number[:40])
+    assert by_subject(result) and "scale" not in by_subject(result)
+    draft = library.json("draft", "--from", artifact, "--language", "numbers")
+    assert problem["message"] in json.dumps(draft["findings"])
+    refused = library.json("revise-language", "numbers", "--changes", '{"scale": %s}' % number, code=2)
+    assert refused == {"error": problem["message"]}
+
+
 def test_light_and_dark_leaves_are_one_themed_token(library):
     artifact = library.json("import-artifact", "--file", SOURCE / "themed.tokens.json", "--kind", "dtcg")["artifact"]
     result = meaning(library, "discover", "--corpus", "themed", "--from", artifact)

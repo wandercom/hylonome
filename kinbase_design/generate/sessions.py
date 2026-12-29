@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import fcntl
 import json
 import uuid
-from ..storage import inside,identifier,read_json,write_json
+from ..storage import inside,identifier,parse_json,read_json,write_json
 from ..config import MAX_JSON_BYTES
 from .dimensions import DOMAINS,validate_values
 
@@ -20,7 +20,7 @@ def choices(workspace,session):
     path=inside(folder(workspace,session),'choices.jsonl')
     if not path.exists():return []
     if path.stat().st_size>MAX_JSON_BYTES:raise ValueError('Choice log exceeds configured JSON limit')
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [parse_json(line) for line in path.read_text().splitlines() if line.strip()]
 
 
 def effective(log):

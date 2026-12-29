@@ -10,7 +10,7 @@ from .assets import promote
 from .config import roots
 from .language import validate, resolve
 from .language.versions import mint
-from .storage import load_language
+from .storage import load_language, parse_json
 
 
 def parser():
@@ -187,7 +187,7 @@ def main(argv=None):
             elif args.command=='language-history':result=history(library,args.language_id)
             else:
                 operation=revise if args.command=='revise-language' else restore
-                value=json.loads(args.changes) if args.command=='revise-language' else args.version
+                value=parse_json(args.changes) if args.command=='revise-language' else args.version
                 result=operation(library,args.language_id,value,reason=args.reason,expected_version=args.expected_version,out=args.out,content=args.content)
             output(result)
             return 1 if result.get('accepted') is False or result.get('rendered',{}).get('built') is False or result.get('rendered',{}).get('validated') is False else 0
@@ -235,7 +235,7 @@ def main(argv=None):
             from . import generate
             action=args.generate_action
             if action=='start':result=generate.start(library,workspace,args.brief,args.artifact)
-            elif action=='interview':result=generate.interview(workspace,args.session,json.loads(args.answers))
+            elif action=='interview':result=generate.interview(workspace,args.session,parse_json(args.answers))
             elif action=='moodboard':result=generate.moodboard(library,workspace,args.session,args.pin,args.remove)
             elif action=='pair':result=generate.pair(library,workspace,args.session)
             elif action=='choose':result=generate.choose(workspace,args.session,args.pair,args.choice,args.comment,args.supersedes)

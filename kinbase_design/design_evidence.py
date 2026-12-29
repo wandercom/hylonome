@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 from .artifacts.bundle import metadata, read_member
+from .storage import parse_json
 
 
 def publisher_error(record):
@@ -40,7 +41,7 @@ def records(workspace, artifact):
     meta=metadata(workspace,artifact)
     source=meta.get('details',{}).get('source',{})
     if source.get('provider')!='figma':raise ValueError('Expected a Figma snapshot artifact')
-    document=json.loads(read_member(workspace,artifact,'figma.json'))
+    document=parse_json(read_member(workspace,artifact,'figma.json'))
     modified=document.get('lastModified')
     result=[]
     def emit(kind,statement,node=None,version=None,observed=None,comment_id=None):
@@ -58,7 +59,7 @@ def records(workspace, artifact):
         result.append({'schema':'design-evidence/1','id':digest,**payload,
                        'updated_at':observed or modified or meta['created'],
                        'evidence_refs':['figma:'+str(source['file_key'])+':'+str(version or 'live')+('#'+str(node) if node else ''),artifact]})
-    tokens=json.loads(read_member(workspace,artifact,'tokens.json'))
+    tokens=parse_json(read_member(workspace,artifact,'tokens.json'))
     for group in tokens.values():
         identity=group.get('$extensions',{}).get('figma',{})
         values={k:v for k,v in group.items() if not k.startswith('$')}
@@ -71,7 +72,7 @@ def records(workspace, artifact):
             emit('render-reference','Rendered visual reference retained in private artifact member '+observation['member'],
                  observation.get('node_id'),source['version'])
         elif kind=='comments':
-            payload=json.loads(read_member(workspace,artifact,observation['member']))
+            payload=parse_json(read_member(workspace,artifact,observation['member']))
             for comment in payload.get('comments',[]):
                 message=comment.get('message','')
                 comment_id=comment.get('id')

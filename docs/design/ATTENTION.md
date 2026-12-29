@@ -123,8 +123,9 @@ only its report, so an old page never goes on showing an ask as current. The rep
 last, so it never speaks for a page that isn't there. Runs into one folder wait for each other, so its
 page and report always come from one feed.
 
-A contract that lacks a level or another part that the checks or the page read, or holds something there
-that they can't use, is refused with `contract-shape`; a level with no declared place is refused with
+A contract has the five levels above and no other, because the facts of an item never put it anywhere else.
+One that lacks a level or another part that the checks or the page read, has a level of its own, or holds
+something that they can't use, is refused with `contract-shape`; a level with no declared place is refused with
 `level-place`. Either way, no feed is checked or drawn under it. How a level arrives is part of what it
 means, so each level has its one `delivery` and another is refused. The page writes every color in one
 form, `#rrggbb`, whatever form the contract uses.

@@ -369,7 +369,6 @@ def test_a_limit_that_cannot_be_counted_against_is_refused(contract, limit):
     lambda c: c['surfaces']['light'].append('#fafafa'),
     lambda c: c['limits'].update(now_share_of_asks=0),
     lambda c: c['levels'][1]['marker'].update(plain='1') or c['levels'][2]['marker'].update(plain='①'),
-    lambda c: c['levels'].append({'id': 'draft', 'place': 'conversation', 'delivery': 'never', 'marker': None}),
     lambda c: c['answers'].pop('act'),
     lambda c: c['answers'].update(dictate={'use': 'Spoken words.'}),
     lambda c: c['phrases'].update(vague_labels=['OK'], disclaimers=[]),
@@ -414,9 +413,6 @@ def test_a_color_is_drawn_in_one_form_however_the_contract_writes_it(contract):
     contract['levels'][0]['marker']['light'], contract['surfaces']['light'][0] = 'rgb(143 / 15 / 20)', 'rgb(100%, 100%, 100%)'
     assert attention.validate(contract) == []
     markup = page(contract, {'at': AT, 'items': [], 'work': []})
-    contract['levels'][2]['marker'] = None
-    contract['levels'].append({**contract['levels'][1], 'id': 'card'})
-    assert page(contract, {'at': AT, 'items': [], 'work': []}).count('--card:') == markup.count('--card:') == 2
     assert '--now:#8f0f14;' in markup and '--card:#ffffff;' in markup and 'rgb(' not in markup
 
 
@@ -451,8 +447,13 @@ def test_a_number_too_large_to_write_back_is_a_usage_error(contract, tmp_path, i
     assert not (tmp_path/'out'/'report.json').exists()
 
 
-def test_a_contract_without_a_level_is_reported_as_json(contract, tmp_path):
-    contract['levels'].pop()
+@pytest.mark.parametrize('change', [
+    lambda levels: levels.pop(),
+    lambda levels: levels.append({'id': 'extra', 'place': 'conversation', 'delivery': 'arbitrary', 'marker': None}),
+    lambda levels: levels.append({**levels[4], 'id': 'extra'}),
+])
+def test_a_contract_has_the_five_levels_and_no_other(contract, tmp_path, change):
+    change(contract['levels'])
     folder = tmp_path/'attention'/'v1'
     folder.mkdir(parents=True)
     (folder/'attention.json').write_text(json.dumps(contract), encoding='utf-8')
@@ -461,7 +462,7 @@ def test_a_contract_without_a_level_is_reported_as_json(contract, tmp_path):
         result = run(*action, '--library', tmp_path)
         assert result.returncode == 1, result.stderr
         assert {finding['rule'] for finding in json.loads(result.stdout)['findings']} == {'contract-shape'}
-    assert not (tmp_path/'out'/'index.html').exists()
+    assert [path.name for path in (tmp_path/'out').iterdir() if not path.name.startswith('.')] == ['report.json']
 
 
 class Page(HTMLParser):

@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .artifacts import import_bytes
 from .artifacts.bundle import import_bundle
+from .storage import parse_json
 
 MAX_RESPONSE = 100 * 1024 * 1024
 
@@ -40,7 +41,7 @@ class Client:
         if len(data) > MAX_RESPONSE:
             raise ValueError('Figma response exceeds 100 MiB')
         try:
-            value = json.loads(data)
+            value = parse_json(data)
         except (ValueError, UnicodeError):
             raise ValueError('Figma returned invalid JSON') from None
         if not isinstance(value, dict):
