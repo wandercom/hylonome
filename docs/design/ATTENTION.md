@@ -125,8 +125,12 @@ page and report always come from one feed.
 
 A contract that lacks a level or another part that the checks or the page read, or holds something there
 that they can't use, is refused with `contract-shape`; a level with no declared place is refused with
-`level-place`. Either way, no feed is checked or drawn under it. In the plain text, which has no
-links, each open ask carries its number in the list when there are several, and a step names its ask the same way.
+`level-place`. Either way, no feed is checked or drawn under it. How a level arrives is part of what it
+means, so each level has its one `delivery` and another is refused. The page writes every color in one
+form, `#rrggbb`, whatever form the contract uses.
+
+In the plain text, which has no links, each open ask carries its number in the list when there are
+several, and a step names its ask the same way.
 
 A marker, `.attention-render.json`, lists a checksum of each file the run wrote. If one of those names
 holds anything else, such as the feed itself, or a page or report that was edited, the command stops

@@ -77,10 +77,10 @@ PAGE = '''<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Attention</title>
 <style>
-:root{color-scheme:light dark;--page:{{ light[1] }};--card:{{ light[0] }};--ink:#1b1b1f;--soft:#55555f;--line:#c9c9d1;
-{% for level in marked %}--{{ level.id }}:{{ level.marker.light }};{% endfor %}}
-@media (prefers-color-scheme:dark){:root{--page:{{ dark[0] }};--card:{{ dark[1] }};--ink:#f2f2f4;--soft:#b9b9c2;--line:#4a4a52;
-{% for level in marked %}--{{ level.id }}:{{ level.marker.dark }};{% endfor %}}}
+:root{color-scheme:light dark;--page:{{ light[1]|drawn }};--card:{{ light[0]|drawn }};--ink:#1b1b1f;--soft:#55555f;--line:#c9c9d1;
+{% for level in marked %}--{{ level.id }}:{{ level.marker.light|drawn }};{% endfor %}}
+@media (prefers-color-scheme:dark){:root{--page:{{ dark[0]|drawn }};--card:{{ dark[1]|drawn }};--ink:#f2f2f4;--soft:#b9b9c2;--line:#4a4a52;
+{% for level in marked %}--{{ level.id }}:{{ level.marker.dark|drawn }};{% endfor %}}}
 *{box-sizing:border-box}
 body{margin:0;overflow-wrap:anywhere;background:var(--page);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
 main{max-width:44rem;margin:auto;padding:1.5rem 1rem 4rem}
@@ -134,10 +134,12 @@ li.done{color:var(--soft)}
 
 
 def page(contract, feed):
-    return Environment(autoescape=True, trim_blocks=True).from_string(PAGE).render(
+    environment = Environment(autoescape=True, trim_blocks=True)
+    environment.filters['drawn'] = contracts.drawn
+    return environment.from_string(PAGE).render(
         groups=groups(contract, feed), feed=feed, record=contracts.home(contract, 'record'), asks=open_asks(contract, feed), shapes=contracts.SHAPES, steps=contract['steps'],
         markers={level['id']: level['marker'] for level in contract['levels']},
-        marked=[level for level in contract['levels'] if level['marker']],
+        marked=[level for level in contract['levels'] if level['marker'] and level['id'] in contracts.LEVELS],
         light=contract['surfaces']['light'], dark=contract['surfaces']['dark'])
 
 

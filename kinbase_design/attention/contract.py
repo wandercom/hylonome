@@ -5,12 +5,14 @@ from ..checks.math import color, contrast
 from ..findings import Finding, location, pointer
 from ..ingest.quantize import delta_e
 from ..storage import identifier, inside, read_json
-from .text import as_seen, says
+from .text import as_seen, says, visible
 
 SCHEMA = 'kinbase-attention-contract/1'
 MODES = ('light', 'dark')
 ASKING = ('now', 'can-wait')
-LEVELS = (*ASKING, 'news', 'reply', 'record')
+# How each level arrives is part of what it means, so a contract can't pick another way.
+DELIVERY = {'now': 'interrupt', 'can-wait': 'list', 'news': 'batch', 'reply': 'answer', 'record': 'never'}
+LEVELS = tuple(DELIVERY)
 FORMS = {'choose', 'words', 'act'}
 AMOUNTS = ('marked_levels', 'now_within_hours', 'statement_characters', 'label_characters', 'text_contrast', 'color_difference')
 PHRASES = ('disclaimers', 'asks_in_prose', 'typed_answers', 'vague_labels')
@@ -33,9 +35,14 @@ def load(library, version='v1'):
     return contract
 
 
+def drawn(value):
+    """The one form in which a color is measured and drawn, so a browser can't read it differently."""
+    return '#' + ''.join(f'{round(255*channel):02x}' for channel in color(value)[:3])
+
+
 def seen_as(value, vision):
     """The sRGB hex a person with this colour vision would match to the given colour."""
-    linear = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in color(value)[:3]]
+    linear = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in color(drawn(value))[:3]]
     mixed = [max(0, min(1, sum(a*b for a, b in zip(row, linear)))) for row in COLOR_VISION[vision]]
     return '#' + ''.join(f'{round(255*(12.92*v if v <= .0031308 else 1.055*v**(1/2.4)-.055)):02x}' for v in mixed)
 
@@ -93,6 +100,9 @@ def malformed(contract):
             continue
         members(level, at, one_word, 'text without spaces', ['id'])
         members(level, at, says, 'text', ['place', 'delivery'])
+        if says(level.get('delivery')) and level.get('id') in LEVELS:
+            means = DELIVERY[level['id']]
+            need(level['delivery'] == means, [*at, 'delivery'], f"{means}, which is how {level['id']} arrives,")
         members(level, at, lambda value: value is None or isinstance(value, dict), 'null or an object', ['marker'])
         if isinstance(level.get('marker'), dict):
             at, marker = [*at, 'marker'], {'fill': False, **level['marker']}
@@ -112,8 +122,10 @@ def malformed(contract):
         if need(isinstance(answer, dict), at, 'an object'):
             members(answer, at, says, 'text', ['use'])
             if form == 'choose':
-                members(answer, at, lambda value: isinstance(value, list) and len(value) == 2 and all(type(end) is int for end in value)
-                        and 1 <= value[0] <= value[1], 'the fewest and the most options, from 1', ['options'])
+                ends, at = answer.get('options'), [*at, 'options']
+                if need(isinstance(ends, list) and len(ends) == 2, at, 'the fewest and the most options'):
+                    counts = [need(type(end) is int and end > 0, [*at, i], 'a whole number from 1') for i, end in enumerate(ends)]
+                    need(not all(counts) or ends[0] <= ends[1], at, 'the fewest options first')
             else:
                 members(answer, at, lambda value: value is None, 'null, because this form draws no options', ['options'])
     for owner in ('person', 'agent'):
@@ -164,8 +176,8 @@ def validate(contract):
             'An ask must have one home that can change when it is answered.')
     for (_, left), (index, right) in combinations(levels, 2):
         for part in ('plain', 'shape', 'word'):
-            looks = [as_seen(mark) if isinstance(mark, str) else mark for mark in (left['marker'][part], right['marker'][part])]
-            if looks[0] == looks[1]:
+            look = {'plain': visible, 'word': as_seen}.get(part, lambda shape: shape)
+            if look(left['marker'][part]) == look(right['marker'][part]):
                 add('marker-distinct', pointer('levels', index, 'marker', part), right['marker'][part],
                     f"different from {left['id']}", 'Each cue has to separate the levels without the others.')
         for mode in MODES:
@@ -181,7 +193,7 @@ def validate(contract):
                 'one of: ' + ', '.join(SHAPES), 'A shape that nothing can draw leaves the mark with one cue fewer.')
         for mode in MODES:
             for surface in contract['surfaces'][mode]:
-                ratio = contrast(color(level['marker'][mode]), color(surface))
+                ratio = contrast(color(drawn(level['marker'][mode])), color(drawn(surface)))
                 if ratio < limits['text_contrast']:
                     add('marker-contrast', pointer('levels', index, 'marker', mode), level['marker'][mode],
                         f"contrast of at least {limits['text_contrast']}:1 on {surface}",

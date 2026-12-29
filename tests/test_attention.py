@@ -309,6 +309,7 @@ def test_shipped_contract_passes_its_own_checks(contract):
     (lambda c: c['levels'][2]['marker'].update(light='#9cc2ff'), 'marker-contrast'),
     (lambda c: c['levels'][1]['marker'].update(shape='circle'), 'marker-distinct'),
     (lambda c: c['levels'][1]['marker'].update(word='now '), 'marker-distinct'),
+    (lambda c: c['levels'][1]['marker'].update(plain=c['levels'][0]['marker']['plain'] + '\u200d'), 'marker-distinct'),
     (lambda c: c['levels'][3].update(marker={'plain': '🟩', 'shape': 'bar', 'word': 'Fyi', 'light': '#1b6e3c', 'dark': '#7ddc9a'}), 'marked-levels'),
     (lambda c: c['places']['conversation'].update(controls=True), 'one-asking-place'),
     (lambda c: c['places']['asks'].update(live=False), 'one-asking-place'),
@@ -367,7 +368,9 @@ def test_a_limit_that_cannot_be_counted_against_is_refused(contract, limit):
     lambda c: c['levels'][0]['marker'].update(light='#8f0f14ff'),
     lambda c: c['surfaces']['light'].append('#fafafa'),
     lambda c: c['limits'].update(now_share_of_asks=0),
-    lambda c: c['levels'][4].update(delivery='kept'),
+    lambda c: c['levels'][1]['marker'].update(plain='👩💻') or c['levels'][2]['marker'].update(plain='👩\u200d💻'),
+    lambda c: c['levels'][1]['marker'].update(plain='🏴') or c['levels'][2]['marker'].update(plain='🏴' + ''.join(chr(0xe0000 + ord(t)) for t in 'gbsct\x7f')),
+    lambda c: c['levels'][1]['marker'].update(plain='1') or c['levels'][2]['marker'].update(plain='①'),
     lambda c: c['levels'].append({'id': 'draft', 'place': 'conversation', 'delivery': 'never', 'marker': None}),
     lambda c: c['answers'].pop('act'),
     lambda c: c['answers'].update(dictate={'use': 'Spoken words.'}),
@@ -393,11 +396,38 @@ def test_a_phrase_counts_however_the_contract_capitalizes_it(contract):
     assert rules(assess(contract, item(statement='Just so you know, it ran.'), item('b', ask=vague))) == {'disclaimer', 'answer-label'}
 
 
-@pytest.mark.parametrize('part, name, wrong', [('phrases', 'disclaimers', 7), ('surfaces', 'dark', '#12'), ('surfaces', 'light', '#ffffff80')])
+@pytest.mark.parametrize('part, name, wrong', [('phrases', 'disclaimers', 7), ('surfaces', 'dark', '#12'), ('surfaces', 'light', '#ffffff80'), ('answers', 'choose', 'four')])
 def test_a_wrong_entry_in_a_list_is_named_by_its_position(contract, part, name, wrong):
-    contract[part][name][1] = wrong
+    holder, at = (contract[part][name]['options'], f'/{part}/{name}/options/1') if part == 'answers' else (contract[part][name], f'/{part}/{name}/1')
+    holder[1] = wrong
     finding, = attention.validate(contract)
-    assert (finding['pointer'], finding['observed']) == (f'/{part}/{name}/1', wrong)
+    assert (finding['pointer'], finding['observed']) == (at, wrong)
+
+
+@pytest.mark.parametrize('index, delivery', [(2, 'digest'), (2, 'interrupt'), (4, 'kept'), (4, 'list')])
+def test_a_level_arrives_the_way_it_is_defined_to(contract, index, delivery):
+    contract['levels'][index]['delivery'] = delivery
+    finding, = attention.validate(contract)
+    assert (finding['rule'], finding['pointer']) == ('contract-shape', f'/levels/{index}/delivery')
+
+
+def test_a_color_is_drawn_in_one_form_however_the_contract_writes_it(contract):
+    from kinbase_design.attention.render import page
+    contract['levels'][0]['marker']['light'], contract['surfaces']['light'][0] = 'rgb(143 / 15 / 20)', 'rgb(100%, 100%, 100%)'
+    assert attention.validate(contract) == []
+    markup = page(contract, {'at': AT, 'items': [], 'work': []})
+    contract['levels'][2]['marker'] = None
+    contract['levels'].append({**contract['levels'][1], 'id': 'card'})
+    assert page(contract, {'at': AT, 'items': [], 'work': []}).count('--card:') == markup.count('--card:') == 2
+    assert '--now:#8f0f14;' in markup and '--card:#ffffff;' in markup and 'rgb(' not in markup
+
+
+def test_labels_differ_when_a_joiner_changes_the_glyph_and_not_when_it_is_only_invisible(contract):
+    def found(*labels):
+        return rules(assess(contract, item(ask=ask(answer={'form': 'choose', 'options': [{'label': label} for label in labels]}))))
+    assert found('👩💻', '👩\u200d💻') == set()
+    for same in (('Send it', 'Se\u200dnd it'), ('👩💻', '👩💻\u200d'), ('👩\u200d💻', '👩\ufe0f\u200d\u200d💻')):
+        assert found(*same) == {'answer-label'}
 
 
 def test_a_feed_is_not_judged_under_a_contract_whose_level_has_no_place(contract):
