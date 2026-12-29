@@ -1,11 +1,12 @@
 """Draw one feed as plain text and as a page. Level, place and answer come from the contract."""
+import hashlib
 import json
 from pathlib import Path
 from jinja2 import Environment
 from . import contract as contracts
 from .feed import assess, ordered, read
 
-FILES = ('index.html', 'feed.txt', 'report.json')
+DRAWN, REPORT, REPORT_SCHEMA = ('index.html', 'feed.txt'), 'report.json', 'kinbase-attention-report/1'
 SHAPES = {'circle': '<circle cx="8" cy="8" r="7"/>', 'diamond': '<path d="M8 0l8 8-8 8-8-8z"/>',
           'square': '<path d="M1 1h14v14H1z"/>'}
 
@@ -122,21 +123,46 @@ def page(contract, feed):
         light=contract['surfaces']['light'], dark=contract['surfaces']['dark'])
 
 
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def earlier_files(out, source):
+    """The files an earlier run wrote in out, report last. Anything else in their place stops the run.
+
+    Only a report of this kind vouches for a file, and only while the file still has the bytes it lists.
+    """
+    present = [out/name for name in (*DRAWN, REPORT) if (out/name).is_symlink() or (out/name).exists()]
+    try:
+        known = json.loads((out/REPORT).read_bytes())
+        known = known['files'] if known['schema'] == REPORT_SCHEMA else None
+    except (OSError, ValueError, KeyError, TypeError):
+        known = None
+    for path in present:
+        own = isinstance(known, dict) and path.is_file() and not path.is_symlink() and (
+            path.name == REPORT or known.get(path.name) == digest(path.read_bytes()))
+        if not own or source.exists() and path.samefile(source):
+            raise ValueError(f'{path} was not written by an earlier render, or it is the feed itself. '
+                             'Nothing was changed. Move it, or choose another --out.')
+    return present
+
+
 def render(library, path, out, version='v1'):
     """Write index.html, feed.txt and report.json. A rejected feed leaves only its report.
 
-    The last run's files go first. Whatever stops this one, no page is left that shows an ask as current.
+    The last run's own files go first. Whatever stops this one after that, no page is left that shows
+    an ask as current. A file that this command didn't write is never replaced or removed.
     """
-    out = Path(out)
-    for name in FILES:
-        (out/name).unlink(missing_ok=True)
+    path, out = Path(path), Path(out)
+    for earlier in earlier_files(out, path):
+        earlier.unlink()
     contract, feed = contracts.load(library, version), read(path)
-    report = assess(contract, feed, Path(path).name)
-    built = report['accepted']
-    report = {**report, 'built': built, 'files': list(FILES if built else FILES[-1:])}
+    report = assess(contract, feed, path.name)
+    drawn = dict(zip(DRAWN, (page(contract, feed).encode(), plain_text(contract, feed).encode()))) if report['accepted'] else {}
+    report = {'schema': REPORT_SCHEMA, **report, 'built': bool(drawn), 'files': {name: digest(data) for name, data in drawn.items()}}
     out.mkdir(parents=True, exist_ok=True)
-    if built:
-        (out/'index.html').write_text(page(contract, feed), encoding='utf-8')
-        (out/'feed.txt').write_text(plain_text(contract, feed), encoding='utf-8')
-    (out/'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # The report goes first, so a run that is cut short leaves only files the next one knows as its own.
+    (out/REPORT).write_bytes((json.dumps(report, ensure_ascii=False, indent=2) + '\n').encode())
+    for name, data in drawn.items():
+        (out/name).write_bytes(data)
     return report

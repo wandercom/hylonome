@@ -380,6 +380,58 @@ def test_a_page_that_is_no_longer_current_does_not_stay_behind(tmp_path, change,
         assert (kept['accepted'], kept['built']) == (False, False)
 
 
+def contents(folder):
+    return {file.name: file.read_bytes() for file in folder.iterdir()}
+
+
+@pytest.mark.parametrize('name', ['report.json', 'index.html', 'feed.txt'])
+def test_a_feed_kept_in_the_output_folder_is_never_removed(tmp_path, name):
+    source = tmp_path/name
+    source.write_bytes((ROOT/'examples/attention/feed.json').read_bytes())
+    before = contents(tmp_path)
+    result = run('render', '--feed', source, '--out', tmp_path/'.')
+    assert result.returncode == 2 and name in json.loads(result.stdout)['error'] and contents(tmp_path) == before
+
+
+@pytest.mark.parametrize('spoil', [
+    lambda out: (out/'index.html').write_text('my own page', encoding='utf-8'),
+    lambda out: (out/'feed.txt').write_text('my notes', encoding='utf-8'),
+    lambda out: (out/'report.json').write_text('{"mine": true}', encoding='utf-8'),
+    lambda out: (out/'report.json').write_text('[]', encoding='utf-8'),
+    lambda out: (out/'report.json').unlink(),
+])
+def test_a_file_it_did_not_write_stops_the_run_before_anything_changes(tmp_path, spoil):
+    feed, out = ROOT/'examples/attention/feed.json', tmp_path/'out'
+    assert run('render', '--feed', feed, '--out', out).returncode == 0
+    spoil(out)
+    before = contents(out)
+    assert run('render', '--feed', feed, '--out', out).returncode == 2 and contents(out) == before
+
+
+def test_a_link_to_someone_elses_file_is_not_followed(tmp_path):
+    feed, out, theirs = ROOT/'examples/attention/feed.json', tmp_path/'out', tmp_path/'theirs.html'
+    assert run('render', '--feed', feed, '--out', out).returncode == 0
+    (out/'index.html').rename(theirs)
+    (out/'index.html').symlink_to(theirs)
+    before = theirs.read_bytes()
+    assert run('render', '--feed', feed, '--out', out).returncode == 2 and theirs.read_bytes() == before
+
+
+def test_the_last_report_given_as_the_feed_by_mistake_stays(tmp_path):
+    out = tmp_path/'out'
+    assert run('render', '--feed', 'examples/attention/feed.json', '--out', out).returncode == 0
+    before = contents(out)
+    assert run('render', '--feed', out/'report.json', '--out', out).returncode == 2 and contents(out) == before
+
+
+def test_a_run_that_was_cut_short_can_be_run_again(tmp_path):
+    feed, out = ROOT/'examples/attention/feed.json', tmp_path/'out'
+    assert run('render', '--feed', feed, '--out', out).returncode == 0
+    before = contents(out)
+    (out/'feed.txt').unlink()
+    assert run('render', '--feed', feed, '--out', out).returncode == 0 and contents(out) == before
+
+
 @pytest.mark.parametrize('change', [
     lambda feed: feed.update(schema='other/1'),
     lambda feed: feed.update(at='2027-03-02T09:00:00'),
