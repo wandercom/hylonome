@@ -566,7 +566,8 @@ reports the failing step. No repository-marker or version probe substitutes for 
 itself remains responsible for trust and authority. Calls use argument arrays, bounded time/output, and no credential lookup.
 An explicit `repo-uninitialized` fsck receipt reports unavailable even when the command exits
 successfully. An initialized but `unverified` repository remains reachable; its receipt grants
-no authority. Other successful fsck responses retain the existing availability behavior.
+no authority. A response that is not usable JSON, or that has a number too large to hold, reports
+unavailable too. Other successful fsck responses retain the existing availability behavior.
 A conflict or untrusted projection supplies no fixed values. Scope matching is exact against
 the configured scope; no organization-wide authority is inferred.
 

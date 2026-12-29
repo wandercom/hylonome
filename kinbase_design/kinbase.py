@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from uuid import uuid4
 from .config import kinbase_config,KINBASE_TIMEOUT_SECONDS,KINBASE_OUTPUT_BYTES,KINBASE_FEEDBACK_LENGTH
-from .storage import inside,load_language,write_json
+from .storage import inside,load_language,parse_json,write_json
 from .language.versions import digest
 
 log=logging.getLogger(__name__)
@@ -40,7 +40,7 @@ def command(arguments,cwd=None):
             stream.seek(0)
         stdout=out.read().decode('utf-8',errors='replace');stderr=err.read().decode('utf-8',errors='replace')
     log.info('kinbase_command executable=%s status=%s',Path(arguments[0]).name,process.returncode)
-    try:receipt=json.loads(stdout)
+    try:receipt=parse_json(stdout)
     except ValueError:receipt=stdout
     return {'ok':process.returncode==0,'receipt':receipt,'stdout':stdout,'stderr':stderr,
             'error':(stderr or stdout or 'Kinbase command failed') if process.returncode else None}
@@ -129,6 +129,7 @@ def status(library=None,settings=None):
     verified=command([settings.binary,'fsck','--repo',str(repo),'--json'],cwd=repo)
     if not verified['ok']:return unavailable('fsck failed (repository not initialized or unavailable): '+str(verified['error']))
     receipt=verified['receipt']
+    if isinstance(receipt,str):return unavailable('fsck returned an invalid response')  # Text, or JSON that can't be used.
     if isinstance(receipt,dict) and receipt.get('reason')=='repo-uninitialized':return unavailable('fsck reports repo-uninitialized')
     facts=[];unknowns=[]
     for kind,keys in (('standards',settings.standard_keys),('direction',settings.direction_keys)):

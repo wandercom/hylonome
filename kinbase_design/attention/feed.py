@@ -1,11 +1,11 @@
 """Assign a level from facts, then check what was shown, where, and what it cost."""
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 import re
-import unicodedata
 from ..findings import Finding, location, pointer
 from ..storage import read_json
 from . import contract as contracts
+from .text import as_seen, displayed, says
 
 SCHEMA = 'kinbase-attention/1'
 KINDS = ('ask', 'replies_to', 'changes')
@@ -26,13 +26,6 @@ def moment(value, name):
     return parsed
 
 
-def as_seen(text):
-    """Text as a person tells it apart on a screen: no invisible characters, one space, no case."""
-    plain = unicodedata.normalize('NFKC', text)
-    plain = ''.join(c for c in plain if unicodedata.category(c) != 'Cf')
-    return ' '.join(plain.split()).casefold()
-
-
 def is_id(value):
     return isinstance(value, str) and ID.fullmatch(value) is not None
 
@@ -49,10 +42,12 @@ def read(path):
         raise ValueError('Expected an attention feed with schema ' + SCHEMA)
     feed = {'items': [], 'work': [], **feed}
     moment(feed.get('at'), 'at')
+    if not isinstance(feed.get('quiet', False), bool):
+        raise ValueError('quiet must be true or false')
     for item in shaped(feed['items'], list, 'items'):
         shaped(item, dict, 'Every item')
         for member in ('id', 'work', 'statement'):
-            if not isinstance(item.get(member), str) or not as_seen(item[member]):
+            if not says(item.get(member)):
                 raise ValueError(f'Every item needs text in {member}')
         for member in ('id', 'replies_to'):
             if member in item and not is_id(item[member]):
@@ -71,13 +66,15 @@ def read(path):
         if 'loss' in ask:
             moment(shaped(ask['loss'], dict, item['id'] + ' loss').get('by'), item['id'] + ' loss by')
     for work in shaped(feed['work'], list, 'work'):
-        if not isinstance(shaped(work, dict, 'Every work').get('title'), str):
+        if not says(shaped(work, dict, 'Every work').get('title')):
             raise ValueError('Every work needs text in title')
         for step in shaped(work.get('steps'), list, work['title'] + ' steps'):
-            if not isinstance(shaped(step, dict, work['title'] + ' step').get('text'), str):
+            if not says(shaped(step, dict, work['title'] + ' step').get('text')):
                 raise ValueError(f"{work['title']}: each step needs text")
-            if step.get('owner') not in {'person', 'agent'} or step.get('state') not in STEP_STATES:
+            if step.get('owner') not in ('person', 'agent') or step.get('state') not in STEP_STATES:
                 raise ValueError(f"{work['title']}: each step needs an owner (person or agent) and a state")
+            if 'ask' in step and not is_id(step['ask']):
+                raise ValueError(f"{work['title']}: a step's ask must be an id: {ID_RULE}")
     return feed
 
 
@@ -91,13 +88,13 @@ def level_of(contract, item, at):
     if ask:
         if ask['state'] != 'open':
             return 'record'
-        by, window = loss_time(ask), timedelta(hours=contract['limits']['now_within_hours'])
+        by, window = loss_time(ask), contract['limits']['now_within_hours'] * 3600
         if by and by <= at:
             return 'record'  # What would be lost is already lost, so nothing here is worth an interruption.
-        return 'now' if by and ask['loss'].get('what') and by <= at + window else 'can-wait'
+        return 'now' if by and says(ask['loss'].get('what')) and (by - at).total_seconds() <= window else 'can-wait'
     if item.get('replies_to'):
         return 'reply'
-    return 'news' if item.get('changes') else 'record'
+    return 'news' if says(item.get('changes')) else 'record'
 
 
 def delivery_of(contract, level, quiet=False):
@@ -136,9 +133,10 @@ def repeated(placed):
 def answer_findings(contract, ask, at, add):
     answer = ask['answer'] if isinstance(ask.get('answer'), dict) else {}
     form = answer.get('form')
-    rule = contract['answers'].get(form) if isinstance(form, str) else None
+    forms = {name: rule for name, rule in contract['answers'].items() if name in contracts.FORMS}
+    rule = forms.get(form) if isinstance(form, str) else None
     if rule is None:
-        add('answer-form', [*at, 'answer', 'form'], 'one of: ' + ', '.join(contract['answers']),
+        add('answer-form', [*at, 'answer', 'form'], 'one of: ' + ', '.join(forms),
             'Every answer is a button. Radio buttons, checkboxes and typed replies take two steps for one choice.')
         return
     options = answer.get('options', [])
@@ -152,7 +150,7 @@ def answer_findings(contract, ask, at, add):
             add('answer-options', [*at, 'answer', 'options'], f'{low} to {high} options', rule['use'])
     required = {'choose': (), 'words': ('prompt', 'why', 'submit'), 'act': ('open', 'done')}[form]
     for member in required:
-        if not isinstance(answer.get(member), str) or not as_seen(answer[member]):
+        if not says(answer.get(member)):
             add('answer-form', [*at, 'answer', member], member + ' text', rule['use'], 'missing')
     pressed = [([*at, 'answer', 'options', i, 'label'], label) for i, label in enumerate(labels)]
     pressed += [([*at, 'answer', member], answer[member]) for member in ('submit', 'open', 'done') if answer.get(member)]
@@ -164,18 +162,18 @@ def answer_findings(contract, ask, at, add):
         elif plain in seen:
             add('answer-label', where, 'a label that reads differently from the others',
                 'Two buttons look the same, so the person cannot tell which one they are pressing.')
-        elif plain.strip('.!') in contract['phrases']['vague_labels']:
+        elif plain.strip('.!') in map(as_seen, contract['phrases']['vague_labels']):
             add('answer-label', where, 'the act itself, such as "Send the invoice"',
                 'A label that only agrees sends the person back to reread the statement.')
         seen.add(plain)
 
 
 def unobserved(item, shown):
-    """What an appearance of an ask leaves out, and so cannot vouch for."""
-    if not item.get('ask'):
-        return []
-    known = {'text': 'text' in shown, 'state': shown.get('state') in ASK_STATES,
-             'control': isinstance(shown.get('control'), bool)}
+    """What an appearance leaves out, and so cannot vouch for: its place, and for an ask what the person saw."""
+    known = {'place': says(shown.get('place'))}
+    if item.get('ask'):
+        known |= {'text': says(shown.get('text')), 'state': shown.get('state') in ASK_STATES,
+                  'control': isinstance(shown.get('control'), bool)}
     return [member for member, ok in known.items() if not ok]
 
 
@@ -185,14 +183,16 @@ def shown_findings(contract, level, item, at, add):
     state = item['ask']['state'] if item.get('ask') else None
     for index, shown in enumerate(appearances):
         where = [*at, 'shown', index]
-        if shown.get('place') != definition['place']:
+        if says(shown.get('place')) and shown['place'] != definition['place']:
             add('place', [*where, 'place'], definition['place'],
                 f"{level} is always in {definition['place']}; a person looks for it there.")
         for member in unobserved(item, shown):
             add('unobserved', [*where, member], f'what was shown in {member}',
-                'An ask that was shown passes only on evidence of what the person saw.', 'missing')
+                'What was shown passes only on evidence of where it was, and of what the person saw.', 'missing')
         if state and shown.get('state', state) != state:
             add('stale', [*where, 'state'], state, 'This copy still says something the ask itself no longer says.')
+        elif state and state != 'open' and says(shown.get('text')) and displayed(shown['text']) != displayed(item['ask'].get('outcome')):
+            add('stale', [*where, 'text'], 'the outcome', 'The ask is closed, and this copy still puts the old question.')
         expected = (marker['plain'], marker['word']) if marker else (None, None)
         for member, value in zip(('marker', 'word'), expected):
             if shown.get(member) != value:
@@ -208,30 +208,37 @@ def shown_findings(contract, level, item, at, add):
         add('one-appearance', [*at, 'shown'], 'one appearance', 'Each copy is read again, and only one can be current.')
 
 
-def cost(contract, feed, placed):
+def cost(contract, placed, again):
     """Counts of what a person was put through. Deliberately not converted to minutes."""
     homes = {level['id']: level for level in contract['levels']}
     result = {'read': 0, 'words': 0, 'read_for_nothing': 0, 'switches': 0, 'searches': 0, 'hiccups': 0, 'unknown': 0}
     for level, item in placed:
         ask = item.get('ask')
         result['hiccups'] += max(0, item.get('presses', 0) - 1)
-        pushed = [s for s in item.get('shown', []) if s.get('place') != 'record']
-        for index, shown in enumerate(pushed):
+        read_before = False
+        for shown in item.get('shown', []):
+            result['unknown'] += bool(unobserved(item, shown))
+            if not says(shown.get('place')) or shown['place'] == contracts.home(contract, 'record'):
+                continue  # Kept on the record, or perhaps so: nobody can say that the person was made to read it.
             result['read'] += 1
             result['words'] += len(shown.get('text', item['statement']).split())
-            stale = ask and shown.get('state', ask['state']) != ask['state']
-            result['read_for_nothing'] += bool(index or stale or homes[level]['delivery'] == 'never'
-                                               and (not ask or ask['state'] == 'open'))
-            result['switches'] += bool(ask and shown['place'] != 'asks')
-            result['searches'] += bool(ask and shown.get('control') is False)
-            result['unknown'] += bool(unobserved(item, shown))
+            looks = shown.get('state', ask['state']) if ask else None
+            result['read_for_nothing'] += bool(read_before or ask and looks != ask['state'] or id(item) in again
+                                               or homes[level]['delivery'] == 'never')
+            result['switches'] += bool(ask and shown['place'] != contracts.home(contract, 'now'))
+            result['searches'] += looks == 'open' and shown.get('control') is False
+            read_before = True
     return result
 
 
 def assess(contract, feed, file='feed.json'):
     """Pure: the levels, the findings and the cost of one feed under one contract."""
-    findings = [{**finding} for finding in contracts.validate(contract)]
-    limits, phrases = contract['limits'], contract['phrases']
+    findings = contracts.validate(contract)
+    if any(finding['rule'] in {'contract-shape', 'level-place'} for finding in findings):
+        return {'contract': contract.get('version'), 'accepted': False, 'needs_review': 0,
+                'counts': {}, 'cost': {}, 'items': [], 'findings': findings}
+    limits = contract['limits']
+    phrases = {name: [phrase.lower() for phrase in contract['phrases'][name]] for name in contracts.PHRASES}
 
     def add(rule, parts, expected, message, type='violation'):
         at, observed = location(feed, pointer(*parts))
@@ -248,6 +255,8 @@ def assess(contract, feed, file='feed.json'):
             add('level-declared', [*at, 'level'], 'facts, with no level', 'A sender that picks its own level always picks a high one.')
         if len(kinds) > 1:
             add('one-job', at, 'only one of: ' + ', '.join(KINDS), 'Split it: a message asks, answers or tells.')
+        if 'changes' in item and not says(item['changes']):
+            add('changes', [*at, 'changes'], 'what it changes for the person', 'News that changes nothing belongs on the record.')
         if item['id'] in ids:
             add('one-record', [*at, 'id'], 'one record for each id', 'An ask changes in place; it is not asked again beside itself.')
         ids[item['id']] = item
@@ -259,7 +268,7 @@ def assess(contract, feed, file='feed.json'):
             add('statement-length', [*at, 'statement'], f"at most {limits['statement_characters']} characters",
                 'The point has to fit one look. The rest belongs on the record.')
         for text_at, text in [([*at, 'statement'], item['statement']),
-                              *(([*at, 'shown', i, 'text'], s['text']) for i, s in enumerate(item.get('shown', [])) if s.get('text'))]:
+                              *(([*at, 'shown', i, 'text'], s['text']) for i, s in enumerate(item.get('shown', [])) if says(s.get('text')))]:
             lowered = text.lower()
             if any(phrase in lowered for phrase in phrases['disclaimers']):
                 add('disclaimer', text_at, 'nothing sent, or the point alone',
@@ -269,7 +278,7 @@ def assess(contract, feed, file='feed.json'):
                 add('ask-in-prose', text_at, 'an ask with an answer form, in the asks place',
                     'The person has to act, but there is nothing here to press.')
             if item.get('ask') and (typed or len(NUMBERED.findall(text)) > 1
-                                    or item['ask']['state'] == 'open' and text != item['statement']):
+                                    or item['ask']['state'] == 'open' and displayed(text) != displayed(item['statement'])):
                 add('answer-in-text', text_at, 'the statement alone, beside its own buttons',
                     'An ask is not buried in a longer text, and it has no second way to answer it.')
         ask = item.get('ask')
@@ -282,29 +291,32 @@ def assess(contract, feed, file='feed.json'):
                 add('one-decision', [*at, 'ask', 'decision'], f'no other record beside {again[id(item)]}',
                     'The same decision reaches the person again. Close this one as replaced or withdrawn.')
         if ask and ask['state'] == 'open':
-            if ask.get('loss') and not ask['loss'].get('what'):
-                add('loss', [*at, 'ask', 'loss'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
+            if ask.get('loss') and not says(ask['loss'].get('what')):
+                add('loss', [*at, 'ask', 'loss', 'what'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
             if ask.get('loss') and loss_time(ask) <= moment(feed['at'], 'at'):
                 add('loss-elapsed', [*at, 'ask', 'loss', 'by'], 'a time still to come, or the ask closed as expired',
                     'The loss has happened. Close the ask, and open a new one only if something can still be saved.')
             answer_findings(contract, ask, [*at, 'ask'], add)
-        elif ask and not ask.get('outcome'):
-            add('outcome', [*at, 'ask'], 'one line saying what was decided', 'A closed ask collapses into its answer.', 'missing')
+        elif ask and not says(ask.get('outcome')):
+            add('outcome', [*at, 'ask', 'outcome'], 'one line saying what was decided', 'A closed ask collapses into its answer.', 'missing')
         shown_findings(contract, level, item, at, add)
     open_asks = {item['id'] for item in feed['items'] if (item.get('ask') or {}).get('state') == 'open'}
     for index, work in enumerate(feed['work']):
         for number, step in enumerate(work['steps']):
-            if step['owner'] == 'person' and step['state'] == 'doing' and step.get('ask') not in open_asks:
+            if 'ask' in step and not is_id(step['ask']):
+                add('step-link', ['work', index, 'steps', number, 'ask'], 'the id of an ask, in ' + ID_RULE,
+                    'A step leads to one ask, or carries no link.')
+            if step['owner'] == 'person' and step['state'] == 'doing' and not (is_id(step.get('ask')) and step['ask'] in open_asks):
                 add('step-without-ask', ['work', index, 'steps', number], 'the id of an open ask',
                     'The work waits on a person who has nothing to press.')
     counts = {level['id']: sum(found == level['id'] for found, _ in placed) for level in contract['levels']}
-    if counts['now'] > max(1, int(limits['now_share_of_asks'] * len(open_asks))):
+    if counts['now'] > max(1, limits['now_share_of_asks'] * len(open_asks)):
         add('now-crowded', ['items'], f"at most {limits['now_share_of_asks']:.0%} of open asks at Now, or one",
             'When most asks carry the top mark, the mark says nothing. Recheck each named loss.', 'needs-review')
     return {'contract': contract['version'],
             'accepted': not any(f['type'] in {'missing', 'violation'} for f in findings),
             'needs_review': sum(f['type'] == 'needs-review' for f in findings),
-            'counts': counts, 'cost': cost(contract, feed, placed),
+            'counts': counts, 'cost': cost(contract, placed, again),
             'items': [{'id': item['id'], 'level': level,
                        'delivery': 'never' if id(item) in again else delivery_of(contract, level, feed.get('quiet') is True),
                        'place': next(e['place'] for e in contract['levels'] if e['id'] == level)} for level, item in placed],

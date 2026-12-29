@@ -31,6 +31,9 @@ Three marked levels, because each must call for a different response. Two shades
 to know" ask for the same response, so they are one level, and a level that asks for no response
 at all is silence.
 
+A fact has to say something. A loss, a change or an outcome that is blank, or isn't text, earns no
+level and is rejected (`loss`, `changes`, `outcome`).
+
 The mark comes first, before the subject. It carries color, shape and word together, so the level
 survives a monochrome screen, a color vision deficiency and a plain-text channel. Order is by level;
 inside Now, the earliest loss is first; everywhere else, the oldest is first, so an item never
@@ -94,11 +97,12 @@ what each one becomes:
 here supports a conversion.
 
 - `read`, `words`: what was put in front of the person.
-- `read_for_nothing`: things sent that were record, repeated, or already out of date.
+- `read_for_nothing`: things sent that were record, a copy, a decision asked again, or already out of date.
 - `switches`: asks met outside the place where they are answered.
 - `searches`: asks shown without their control.
 - `hiccups`: presses after the first that one answer took.
-- `unknown`: asks shown with no record of their text, state or control. Such a feed isn't accepted
+- `unknown`: things shown with no record of their place, and asks with none of their text, state or control.
+  Without a place, nothing else is counted. Such a feed isn't accepted
   (`unobserved`), because a zero under `searches` would only mean that nobody looked.
 
 A reply counts. So does an apology for an earlier message.
@@ -115,12 +119,29 @@ A feed (`kinbase-attention/1`) lists items with facts (`ask`, `replies_to` or `c
 optionally, where each one was `shown`. `check` returns each item's level, place and delivery, the
 cost, and findings in the usual shape. `render` draws an accepted feed as a page and as plain text.
 It first removes the page, text and report that an earlier run left in `--out`. A rejected feed leaves
-only its report, so an old page never goes on showing an ask as current. The report is put in place
-last, so it never speaks for a page that isn't there.
+only its report, with the marker described below, so an old page never goes on showing an ask as current. The report is put in place
+last, so it never speaks for a page that isn't there. Runs into one folder wait for each other, so its
+page and report always come from one feed.
+
+A contract has the five levels above and no other, because the facts of an item never put it anywhere else.
+One that lacks a level or another part that the checks or the page read, has a level of its own, or holds
+something that they can't use, is refused with `contract-shape`; a level with no declared place is refused with
+`level-place`. Either way, no feed is checked or drawn under it. How a level arrives is part of what it
+means, so each level has its one `delivery` and another is refused. The page writes every color in one
+form, `#rrggbb`, whatever form the contract uses.
+
+Two markers, or two button labels, that only an invisible character separates count as the same. This
+includes a joiner between emoji: a screen whose font lacks the merged picture draws its parts, as Unicode
+says it should, and then nothing tells the two apart.
+
+In the plain text, which has no links, each open ask carries its number in the list when there are
+several, and a step names its ask the same way.
 
 A marker, `.attention-render.json`, lists a checksum of each file the run wrote. If one of those names
-holds anything else, such as the feed itself, or a page or report that was edited, the command stops
-with exit code 2 and changes nothing.
+holds anything else, such as the feed itself, or a page, report or marker that was edited, the command stops
+with exit code 2 and changes nothing. One edit can't be told from a run's own marker: another
+checksum in the right form, for a file that is no longer there. The marker guards against mistakes, not
+against someone who writes one on purpose.
 A product can adopt the contract without the renderer: the server that stores asks computes the
 level and refuses a malformed one.
 

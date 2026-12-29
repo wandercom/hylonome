@@ -1,6 +1,5 @@
 """Read immutable captures and imports. No extraction step accesses the network."""
 from io import BytesIO
-import json
 from pathlib import Path
 from PIL import Image
 from ..artifacts import read_artifact
@@ -8,6 +7,7 @@ from ..artifacts.bundle import metadata, read_member
 from ..artifacts.capture import media_widths, group_problems
 from ..config import INGEST_IMAGE_SAMPLE_SIZE
 from ..language.tokens import Tokens
+from ..storage import parse_json
 from .quantize import px
 from .dom import content_nodes
 
@@ -31,7 +31,7 @@ def collect(workspace, artifact_ids):
             details=meta['details'];result['assets'].extend(details.get('assets',[]));result['problems'].extend(details.get('problems',[]))
             for page in details['pages']:
                 for view in page['views']:
-                    data=json.loads(read_member(workspace,artifact,view['data']))
+                    data=parse_json(read_member(workspace,artifact,view['data']))
                     if view.get('dom') in meta.get('members',{}):
                         data['structure']=content_nodes(data,read_member(workspace,artifact,view['dom']).decode('utf-8',errors='replace'))
                     result['views'].append({**data,**view,'page':page['id'],'artifact':artifact,'url':page['url'],
@@ -42,8 +42,10 @@ def collect(workspace, artifact_ids):
             data,meta=read_artifact(workspace,artifact)
             filename=meta['filename'];suffix=Path(filename).suffix.lower()
             if kind=='dtcg' or suffix=='.json':
+                # Without its tokens a draft would look complete, so a file that can't be read stops it.
+                try:tree=parse_json(data)
+                except ValueError as exc:raise ValueError(f'{source_location or filename} could not be read as JSON: {exc}') from exc
                 try:
-                    tree=json.loads(data)
                     if not isinstance(tree,dict):raise ValueError('DTCG import must be an object')
                     result['tokens'].append({'artifact':source_artifact,'location':source_location,'tree':tree})
                     tokens=Tokens(tree)

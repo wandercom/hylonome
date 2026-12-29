@@ -1,6 +1,5 @@
 """Read immutable private artifacts into one token table. Nothing is fetched or executed."""
 import colorsys
-import json
 from pathlib import Path
 import re
 from ..artifacts import read_artifact
@@ -9,6 +8,7 @@ from ..config import MEANING_MAX_TOKENS, MEANING_MAX_USAGE, MEANING_USAGE_TEXT
 from ..findings import pointer
 from ..ingest.quantize import hex_color
 from ..language.tokens import Tokens, ALIAS, normalize
+from ..storage import parse_json
 
 BASE = 'base'
 VAR = re.compile(r'var\(\s*--([A-Za-z0-9_-]+)\s*(?:,[^()]*)?\)')
@@ -182,7 +182,7 @@ MODES = ('light', 'dark')
 
 
 def read_dtcg(table, problems, artifact, data):
-    tree = json.loads(data)
+    tree = parse_json(data)
     if not isinstance(tree, dict):
         raise ValueError('DTCG import must be an object')
     tokens = Tokens(tree)
