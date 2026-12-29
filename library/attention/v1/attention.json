@@ -1,0 +1,75 @@
+{
+  "schema": "kinbase-attention-contract/1",
+  "version": "v1",
+  "levels": [
+    {
+      "id": "now",
+      "meaning": "The person has to act, and something named is lost by a named time within the window.",
+      "place": "asks",
+      "delivery": "interrupt",
+      "marker": {"plain": "🔴", "shape": "circle", "word": "Now", "fill": true,
+                 "light": "#8f0f14", "dark": "#ff8a80"}
+    },
+    {
+      "id": "can-wait",
+      "meaning": "The person has to act, and waiting loses nothing inside the window.",
+      "place": "asks",
+      "delivery": "list",
+      "marker": {"plain": "🔶", "shape": "diamond", "word": "Can wait", "fill": false,
+                 "light": "#946000", "dark": "#ffc53d"}
+    },
+    {
+      "id": "news",
+      "meaning": "Nobody asked, and it changes what the person does next.",
+      "place": "conversation",
+      "delivery": "batch",
+      "marker": {"plain": "🟦", "shape": "square", "word": "News", "fill": false,
+                 "light": "#0b57d0", "dark": "#7fb0ff"}
+    },
+    {
+      "id": "reply",
+      "meaning": "It answers a question the person asked, where they asked it.",
+      "place": "conversation",
+      "delivery": "answer",
+      "marker": null
+    },
+    {
+      "id": "record",
+      "meaning": "Everything else: progress, receipts, handovers, acknowledgements. Kept, never sent.",
+      "place": "record",
+      "delivery": "never",
+      "marker": null
+    }
+  ],
+  "places": {
+    "asks": {"title": "Needs you", "live": true, "controls": true, "empty": "Nothing needs you."},
+    "conversation": {"title": "Conversation", "live": false, "controls": false, "empty": ""},
+    "record": {"title": "Record", "live": true, "controls": false, "empty": ""}
+  },
+  "answers": {
+    "choose": {"use": "One of a few known answers. One button each, and one press answers.", "options": [1, 4]},
+    "words": {"use": "Only the person's own words will do. One text field, then one button.", "options": null},
+    "act": {"use": "The person has to do something elsewhere. One button opens it, one says it is done.", "options": null}
+  },
+  "steps": {
+    "person": {"plain": "◇ You:", "word": "You"},
+    "agent": {"plain": "·", "word": ""}
+  },
+  "limits": {
+    "marked_levels": 3,
+    "now_within_hours": 24,
+    "now_share_of_asks": 0.2,
+    "statement_characters": 160,
+    "label_characters": 32,
+    "text_contrast": 4.5,
+    "color_difference": 10
+  },
+  "surfaces": {"light": ["#ffffff", "#f4f4f5"], "dark": ["#121212", "#262626"]},
+  "phrases": {
+    "disclaimers": ["nothing needs you", "nothing for you to do", "no action needed", "no action required",
+                    "no need to read", "you can ignore this", "just so you know"],
+    "asks_in_prose": ["waiting for you", "waiting on you", "needs your", "should i "],
+    "typed_answers": ["reply yes", "reply with", "answer with", "say go", "type yes", "type the number"],
+    "vague_labels": ["yes", "no", "ok", "okay", "confirm", "submit", "continue", "proceed"]
+  }
+}

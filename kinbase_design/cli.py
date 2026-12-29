@@ -161,6 +161,12 @@ def parser():
         if name == 'draft':
             sub.add_argument('--language', required=True);sub.add_argument('--context')
         if name == 'apply':sub.add_argument('draft_id')
+    attention = commands.add_parser('attention', parents=[common])
+    actions = attention.add_subparsers(dest='attention_action', required=True)
+    for name in ('contract','check','render'):
+        sub = actions.add_parser(name, parents=[common]);sub.add_argument('--contract', default='v1')
+        if name != 'contract':sub.add_argument('--feed', required=True)
+        if name == 'render':sub.add_argument('--out', required=True)
     return p
 
 
@@ -254,6 +260,15 @@ def main(argv=None):
             else:result=meaning.define(library,args.term,workspace,args.corpus)
             output(result)
             if isinstance(result,dict) and result.get('accepted') is False:return 1
+        elif args.command == 'attention':
+            from . import attention
+            if args.attention_action=='contract':
+                contract=attention.load(library,args.contract);findings=attention.validate(contract)
+                result={**contract,'accepted':not findings,'findings':findings}
+            elif args.attention_action=='check':result=attention.check(library,args.feed,args.contract)
+            else:result=attention.render(library,args.feed,args.out,args.contract)
+            output(result)
+            return 0 if result['accepted'] else 1
         elif args.command == 'vocabulary':
             output(vocabulary.load(library,args.vocabulary))
         elif args.command == 'validate':
