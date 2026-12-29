@@ -6,6 +6,7 @@ back from the contract under test. Fixtures are invented messages.
 from copy import deepcopy
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -357,7 +358,7 @@ def test_a_rejected_feed_is_reported_and_not_drawn(tmp_path):
     for command in (('check',), ('render', '--out', tmp_path/'out')):
         result = run(*command, '--feed', path)
         assert result.returncode == 1 and json.loads(result.stdout)['accepted'] is False
-    assert [path.name for path in (tmp_path/'out').iterdir()] == ['report.json']
+    assert {path.name for path in (tmp_path/'out').iterdir()} == {'report.json', '.attention-render.json'}
 
 
 @pytest.mark.parametrize('change, code', [
@@ -374,7 +375,7 @@ def test_a_page_that_is_no_longer_current_does_not_stay_behind(tmp_path, change,
     change(feed)
     path.write_text(json.dumps(feed), encoding='utf-8')
     assert run('render', '--feed', path, '--out', out).returncode == code
-    assert {file.name for file in out.iterdir()} == ({'notes.md', 'report.json'} if code == 1 else {'notes.md'})
+    assert {file.name for file in out.iterdir()} == ({'notes.md', 'report.json', '.attention-render.json'} if code == 1 else {'notes.md'})
     if code == 1:
         kept = json.loads((out/'report.json').read_text(encoding='utf-8'))
         assert (kept['accepted'], kept['built']) == (False, False)
@@ -393,12 +394,18 @@ def test_a_feed_kept_in_the_output_folder_is_never_removed(tmp_path, name):
     assert result.returncode == 2 and name in json.loads(result.stdout)['error'] and contents(tmp_path) == before
 
 
+def noted(path):
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding='utf-8')), 'notes': 'Seen by the operator.'}), encoding='utf-8')
+
+
 @pytest.mark.parametrize('spoil', [
     lambda out: (out/'index.html').write_text('my own page', encoding='utf-8'),
     lambda out: (out/'feed.txt').write_text('my notes', encoding='utf-8'),
     lambda out: (out/'report.json').write_text('{"mine": true}', encoding='utf-8'),
     lambda out: (out/'report.json').write_text('[]', encoding='utf-8'),
-    lambda out: (out/'report.json').unlink(),
+    lambda out: noted(out/'report.json'),
+    lambda out: noted(out/'.attention-render.json'),
+    lambda out: (out/'.attention-render.json').unlink(),
 ])
 def test_a_file_it_did_not_write_stops_the_run_before_anything_changes(tmp_path, spoil):
     feed, out = ROOT/'examples/attention/feed.json', tmp_path/'out'
@@ -424,12 +431,27 @@ def test_the_last_report_given_as_the_feed_by_mistake_stays(tmp_path):
     assert run('render', '--feed', out/'report.json', '--out', out).returncode == 2 and contents(out) == before
 
 
-def test_a_run_that_was_cut_short_can_be_run_again(tmp_path):
+@pytest.mark.parametrize('failing', ['write', 'place'])
+@pytest.mark.parametrize('name', ['index.html', 'feed.txt', 'report.json'])
+def test_a_run_that_fails_leaves_no_report_and_can_be_run_again(tmp_path, monkeypatch, failing, name):
     feed, out = ROOT/'examples/attention/feed.json', tmp_path/'out'
-    assert run('render', '--feed', feed, '--out', out).returncode == 0
-    before = contents(out)
-    (out/'feed.txt').unlink()
-    assert run('render', '--feed', feed, '--out', out).returncode == 0 and contents(out) == before
+    attention.render(ROOT/'library', feed, out)
+    before, write, replace = contents(out), Path.write_bytes, os.replace
+
+    def full(target):
+        if Path(target).name == name:
+            raise OSError('No space left on device')
+
+    with monkeypatch.context() as patch:
+        if failing == 'write':
+            patch.setattr(Path, 'write_bytes', lambda path, data: full(path) or write(path, data))
+        else:
+            patch.setattr(os, 'replace', lambda source, target: full(target) or replace(source, target))
+        with pytest.raises(OSError):
+            attention.render(ROOT/'library', feed, out)
+    left = contents(out)
+    assert 'report.json' not in left and (failing == 'place' or left == {})
+    assert attention.render(ROOT/'library', feed, out)['built'] and contents(out) == before
 
 
 @pytest.mark.parametrize('change', [

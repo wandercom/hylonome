@@ -1,12 +1,15 @@
 """Draw one feed as plain text and as a page. Level, place and answer come from the contract."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 from jinja2 import Environment
 from . import contract as contracts
 from .feed import assess, ordered, read
 
-DRAWN, REPORT, REPORT_SCHEMA = ('index.html', 'feed.txt'), 'report.json', 'kinbase-attention-report/1'
+DRAWN, REPORT = ('index.html', 'feed.txt'), 'report.json'
+MARKER, MARKER_SCHEMA = '.attention-render.json', 'kinbase-attention-render/1'
 SHAPES = {'circle': '<circle cx="8" cy="8" r="7"/>', 'diamond': '<path d="M8 0l8 8-8 8-8-8z"/>',
           'square': '<path d="M1 1h14v14H1z"/>'}
 
@@ -128,23 +131,39 @@ def digest(data):
 
 
 def earlier_files(out, source):
-    """The files an earlier run wrote in out, report last. Anything else in their place stops the run.
+    """What an earlier run left in out, in the order to remove it. Anything else stops the run.
 
-    Only a report of this kind vouches for a file, and only while the file still has the bytes it lists.
+    The marker vouches for the other files, and only while each still has the bytes it lists.
     """
-    present = [out/name for name in (*DRAWN, REPORT) if (out/name).is_symlink() or (out/name).exists()]
+    present = [out/name for name in (REPORT, *DRAWN, MARKER) if (out/name).is_symlink() or (out/name).exists()]
     try:
-        known = json.loads((out/REPORT).read_bytes())
-        known = known['files'] if known['schema'] == REPORT_SCHEMA else None
+        marker = json.loads((out/MARKER).read_bytes())
+        known = marker['files'] if marker == {'schema': MARKER_SCHEMA, 'files': dict(marker['files'])} else {}
     except (OSError, ValueError, KeyError, TypeError):
-        known = None
+        known = {}
     for path in present:
-        own = isinstance(known, dict) and path.is_file() and not path.is_symlink() and (
-            path.name == REPORT or known.get(path.name) == digest(path.read_bytes()))
+        own = known and path.is_file() and not path.is_symlink() and (
+            path.name == MARKER or known.get(path.name) == digest(path.read_bytes()))
         if not own or source.exists() and path.samefile(source):
-            raise ValueError(f'{path} was not written by an earlier render, or it is the feed itself. '
+            raise ValueError(f'{path} was not written by an earlier render, was edited since, or is the feed itself. '
                              'Nothing was changed. Move it, or choose another --out.')
     return present
+
+
+def publish(out, files):
+    """Put the files in place, report last, so a report never speaks for a file that isn't there.
+
+    All bytes are written aside first. The marker is placed before the rest: a run that is cut short
+    leaves no report, and only files that the next run knows as its own.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    marker = {'schema': MARKER_SCHEMA, 'files': {name: digest(data) for name, data in files.items()}}
+    with tempfile.TemporaryDirectory(dir=out, prefix='.attention-') as aside:
+        ready = {MARKER: json.dumps(marker, indent=2).encode() + b'\n', **files}
+        for name, data in ready.items():
+            (Path(aside)/name).write_bytes(data)
+        for name in ready:
+            os.replace(Path(aside)/name, out/name)
 
 
 def render(library, path, out, version='v1'):
@@ -159,10 +178,6 @@ def render(library, path, out, version='v1'):
     contract, feed = contracts.load(library, version), read(path)
     report = assess(contract, feed, path.name)
     drawn = dict(zip(DRAWN, (page(contract, feed).encode(), plain_text(contract, feed).encode()))) if report['accepted'] else {}
-    report = {'schema': REPORT_SCHEMA, **report, 'built': bool(drawn), 'files': {name: digest(data) for name, data in drawn.items()}}
-    out.mkdir(parents=True, exist_ok=True)
-    # The report goes first, so a run that is cut short leaves only files the next one knows as its own.
-    (out/REPORT).write_bytes((json.dumps(report, ensure_ascii=False, indent=2) + '\n').encode())
-    for name, data in drawn.items():
-        (out/name).write_bytes(data)
+    report = {**report, 'built': bool(drawn), 'files': [*drawn, REPORT]}
+    publish(out, {**drawn, REPORT: (json.dumps(report, ensure_ascii=False, indent=2) + '\n').encode()})
     return report
