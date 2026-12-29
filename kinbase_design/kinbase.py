@@ -60,7 +60,7 @@ def configured_repo(library,settings):
 def machine_statement(statement):
     """Amendment18 proposal only; prose is never interpreted as an instruction."""
     if not isinstance(statement,str):return None
-    try:value=parse_json(statement)
+    try:value=json.loads(statement,parse_constant=lambda value:(_ for _ in ()).throw(ValueError(value)))
     except ValueError:return None
     if not isinstance(value,dict) or set(value)!={'kinbase-design'}:return None
     design=value['kinbase-design']
@@ -129,6 +129,7 @@ def status(library=None,settings=None):
     verified=command([settings.binary,'fsck','--repo',str(repo),'--json'],cwd=repo)
     if not verified['ok']:return unavailable('fsck failed (repository not initialized or unavailable): '+str(verified['error']))
     receipt=verified['receipt']
+    if isinstance(receipt,str):return unavailable('fsck returned an invalid response')  # Text, or JSON that can't be used.
     if isinstance(receipt,dict) and receipt.get('reason')=='repo-uninitialized':return unavailable('fsck reports repo-uninitialized')
     facts=[];unknowns=[]
     for kind,keys in (('standards',settings.standard_keys),('direction',settings.direction_keys)):

@@ -175,6 +175,21 @@ def test_optional_permission_failure_retains_core_snapshot_and_reports_gap(tmp_p
     assert read_member(tmp_path,result['artifact'],'figma.json')
     assert any('403' in gap for gap in result['gaps'])
 
+@pytest.mark.parametrize("asked", [{"variables": True}, {"comments": True}, {"nodes": ["1:2"]}], ids=lambda asked: next(iter(asked)))
+@pytest.mark.parametrize("answer", ['{"meta": {}, "comments": [], "images": {}, "count": 1e400}', "[]"], ids=["overflow", "array"])
+def test_an_unusable_answer_to_an_optional_request_stops_the_pull(tmp_path, asked, answer):
+    from io import BytesIO
+    class Opener:
+        def open(self, request, timeout):
+            return BytesIO((json.dumps(SOURCE) if "/files/example?" in request.full_url else answer).encode())
+    api = Client("token")
+    api.opener = Opener()
+    assert snapshot(tmp_path, "example", "42", api)["artifact"]
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(ValueError, match="Figma returned"):
+        snapshot(tmp_path, "example", "42", api, **asked)
+    assert sorted(tmp_path.rglob("*")) == before
+
 def test_render_rejects_unobserved_nodes_and_untrusted_hosts(tmp_path):
     from kinbase_design.figma_extra import download_png
     with pytest.raises(ValueError,match='absent'):snapshot(tmp_path,'example',api=API(),nodes=['missing'])

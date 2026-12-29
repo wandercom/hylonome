@@ -42,8 +42,10 @@ def collect(workspace, artifact_ids):
             data,meta=read_artifact(workspace,artifact)
             filename=meta['filename'];suffix=Path(filename).suffix.lower()
             if kind=='dtcg' or suffix=='.json':
+                # Without its tokens a draft would look complete, so a file that can't be read stops it.
+                try:tree=parse_json(data)
+                except ValueError as exc:raise ValueError(f'{source_location or filename} could not be read as JSON: {exc}') from exc
                 try:
-                    tree=parse_json(data)
                     if not isinstance(tree,dict):raise ValueError('DTCG import must be an object')
                     result['tokens'].append({'artifact':source_artifact,'location':source_location,'tree':tree})
                     tokens=Tokens(tree)

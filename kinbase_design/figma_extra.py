@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from PIL import Image
 from .artifacts import import_bytes
 from .config import MAX_UPLOAD_BYTES
+from .figma import UnusableResponse
 
 
 def download_png(api, url):
@@ -79,6 +80,7 @@ def acquire(api, workspace, file_key, version, document, nodes=(), variables=Fal
                     children.append({'artifact':artifact,'location':name})
                     observations.append({'kind':'render','node_id':node,'file_version':version,'member':name})
                 except ValueError as exc:gaps.append(str(exc))
+        except UnusableResponse:raise
         except ValueError as exc:gaps.append(str(exc))
     for enabled, kind, path in ((variables,'variables','files/'+file_key+'/variables/local'),
                                  (comments,'comments','files/'+file_key+'/comments')):
@@ -96,5 +98,6 @@ def acquire(api, workspace, file_key, version, document, nodes=(), variables=Fal
                     children.append({'artifact':import_bytes(workspace,data,'variable-colors.json','dtcg'),
                                      'location':'variable-colors.json'})
                 gaps.append('Non-color variables and unresolved aliases retained as raw evidence, not converted')
+        except UnusableResponse:raise  # What was asked for would be missing from a pull that looks complete.
         except ValueError as exc:gaps.append(kind+': '+str(exc))
     return files, children, observations, gaps

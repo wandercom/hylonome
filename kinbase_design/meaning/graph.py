@@ -47,7 +47,7 @@ def discover(workspace, vocabulary, corpus, artifact_ids, only=()):
         raise ValueError('A name prefix is letters, digits, hyphens and underscores')
     table, evidence, problems = read(workspace, artifact_ids, only)
     if not table:
-        raise ValueError('No tokens were found in the source artifacts')
+        raise ValueError('; '.join(['No tokens were found in the source artifacts', *(f"{problem['artifact']}: {problem['message']}" for problem in problems)]))
     candidates, gaps = {}, {}
     def family(path):
         # Tokens that are named together: a DTCG group, or a stylesheet's leading family word.

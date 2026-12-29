@@ -123,10 +123,31 @@ def test_a_number_that_no_float_holds_is_a_problem_with_its_own_file(library, tm
     problem, = result["problems"]
     assert problem["artifact"] == artifact and problem["message"].startswith("Invalid JSON number " + number[:40])
     assert by_subject(result) and "scale" not in by_subject(result)
-    draft = library.json("draft", "--from", artifact, "--language", "numbers")
-    assert problem["message"] in json.dumps(draft["findings"])
+    alone = meaning(library, "discover", "--corpus", "alone", "--from", artifact, code=2)["error"]
+    draft = library.json("draft", "--from", good, "--from", artifact, "--language", "numbers", code=2)["error"]
+    export = tmp_path / "export"
+    export.mkdir()
+    shutil.move(source, export)
+    exported = library.json("import-artifact", "--file", export, "--kind", "figma-export")["artifact"]
+    assert artifact in alone and "scale.tokens.json" in draft
+    assert "scale.tokens.json" in library.json("generate", "start", "--brief", "A quiet shop", "--artifact", exported, code=2)["error"]
+    assert problem["message"] in alone and problem["message"] in draft
+    assert not list(library.project.rglob("drafts/numbers"))
     refused = library.json("revise-language", "numbers", "--changes", '{"scale": %s}' % number, code=2)
     assert refused == {"error": problem["message"]}
+
+
+@pytest.mark.parametrize("answer", ['{"status": "unverified", "reason": "repo-uninitialized", "event_count": 1e400}', "ok"])
+def test_an_unusable_repository_check_never_connects(library, corpus, kinbase_seam, answer):
+    certify(kinbase_seam, {"css.text-danger": {"property": "color", "emphasis": "primary"}})
+    assert meaning(library, "sync", CORPUS)["counts"]["certified"] == 1
+    executable = kinbase_seam.directory / "kinbase"
+    text = executable.read_text()
+    executable.write_text(text.replace('print(json.dumps(responses["fsck"]["stdout"]))', "print(%r)" % answer))
+    assert executable.read_text() != text
+    synced = meaning(library, "sync", CORPUS)
+    assert synced["certification"].startswith("unknown (Kinbase unavailable: fsck returned an invalid response")
+    assert synced["counts"]["certified"] == 0
 
 
 def test_light_and_dark_leaves_are_one_themed_token(library):

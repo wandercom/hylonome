@@ -147,6 +147,17 @@ def test_fixed_hue_renders_and_survives_derive_checks_and_shared_provenance(libr
     assert_read_calls(kinbase_seam.directory, kinbase_seam.repo, kinbase_seam.keys, required_keys=kinbase_seam.standards)
 
 
+def test_a_fixed_value_that_cannot_be_written_stops_the_session(library, kinbase_seam):
+    standard = machine_fact(values={"/style/type/scale/$value": 1.5}, identity="fact-type-scale")
+    set_facts(kinbase_seam, **{"design/brand": standard})
+    start(library)
+    standard["current"]["statement"] = standard["current"]["statement"].replace("1.5", "1e400")
+    set_facts(kinbase_seam, **{"design/brand": standard})
+    refused = library.json("generate", "start", "--brief", "A quiet shop", cwd=library.project, code=2)
+    assert "Out of range float" in refused["error"]
+    assert len(list((library.workspace / "sessions").glob("*/session.json"))) == 1
+
+
 @pytest.mark.browser
 @pytest.mark.browser_timeout(600)
 def test_fixed_pointer_value_is_exact_and_keeps_escaped_source_location(library, kinbase_seam, tmp_path):

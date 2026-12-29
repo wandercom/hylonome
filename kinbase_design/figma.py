@@ -17,6 +17,10 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class UnusableResponse(ValueError):
+    """An answer that arrived but can't be read, unlike a request that Figma refused."""
+
+
 class Client:
     def __init__(self, token):
         if not token or '\n' in token or '\r' in token:
@@ -43,9 +47,9 @@ class Client:
         try:
             value = parse_json(data)
         except (ValueError, UnicodeError):
-            raise ValueError('Figma returned invalid JSON') from None
+            raise UnusableResponse('Figma returned invalid JSON') from None
         if not isinstance(value, dict):
-            raise ValueError('Figma returned an unexpected response')
+            raise UnusableResponse('Figma returned an unexpected response')
         return value
 
 
