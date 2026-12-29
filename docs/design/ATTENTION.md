@@ -129,6 +129,10 @@ that they can't use, is refused with `contract-shape`; a level with no declared 
 means, so each level has its one `delivery` and another is refused. The page writes every color in one
 form, `#rrggbb`, whatever form the contract uses.
 
+Two markers, or two button labels, that only an invisible character separates count as the same. This
+includes a joiner between emoji: a screen whose font lacks the merged picture draws its parts, as Unicode
+says it should, and then nothing tells the two apart.
+
 In the plain text, which has no links, each open ask carries its number in the list when there are
 several, and a step names its ask the same way.
 

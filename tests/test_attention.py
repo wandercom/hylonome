@@ -368,8 +368,6 @@ def test_a_limit_that_cannot_be_counted_against_is_refused(contract, limit):
     lambda c: c['levels'][0]['marker'].update(light='#8f0f14ff'),
     lambda c: c['surfaces']['light'].append('#fafafa'),
     lambda c: c['limits'].update(now_share_of_asks=0),
-    lambda c: c['levels'][1]['marker'].update(plain='👩💻') or c['levels'][2]['marker'].update(plain='👩\u200d💻'),
-    lambda c: c['levels'][1]['marker'].update(plain='🏴') or c['levels'][2]['marker'].update(plain='🏴' + ''.join(chr(0xe0000 + ord(t)) for t in 'gbsct\x7f')),
     lambda c: c['levels'][1]['marker'].update(plain='1') or c['levels'][2]['marker'].update(plain='①'),
     lambda c: c['levels'].append({'id': 'draft', 'place': 'conversation', 'delivery': 'never', 'marker': None}),
     lambda c: c['answers'].pop('act'),
@@ -422,12 +420,15 @@ def test_a_color_is_drawn_in_one_form_however_the_contract_writes_it(contract):
     assert '--now:#8f0f14;' in markup and '--card:#ffffff;' in markup and 'rgb(' not in markup
 
 
-def test_labels_differ_when_a_joiner_changes_the_glyph_and_not_when_it_is_only_invisible(contract):
-    def found(*labels):
-        return rules(assess(contract, item(ask=ask(answer={'form': 'choose', 'options': [{'label': label} for label in labels]}))))
-    assert found('👩💻', '👩\u200d💻') == set()
-    for same in (('Send it', 'Se\u200dnd it'), ('👩💻', '👩💻\u200d'), ('👩\u200d💻', '👩\ufe0f\u200d\u200d💻')):
-        assert found(*same) == {'answer-label'}
+@pytest.mark.parametrize('one, other', [
+    ('🔴🔷', '🔴\u200d🔷'), ('👩💻', '👩\u200d💻'), ('👩💻', '👩💻\u200d'), ('Send it', 'Se\u200dnd it'), ('⚠', '⚠\ufe0f'),
+    ('🏴', '🏴' + ''.join(chr(0xe0000 + ord(tag)) for tag in 'gbsct\x7f'))])
+def test_what_only_an_invisible_character_separates_does_not_count_as_different(contract, one, other):
+    options = [{'label': one}, {'label': other}]
+    assert rules(assess(contract, item(ask=ask(answer={'form': 'choose', 'options': options})))) == {'answer-label'}
+    contract['levels'][1]['marker']['plain'], contract['levels'][2]['marker']['plain'] = one, other
+    finding, = attention.validate(contract)
+    assert (finding['rule'], finding['pointer']) == ('marker-distinct', '/levels/2/marker/plain')
 
 
 def test_a_feed_is_not_judged_under_a_contract_whose_level_has_no_place(contract):

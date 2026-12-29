@@ -179,7 +179,7 @@ def validate(contract):
             look = {'plain': visible, 'word': as_seen}.get(part, lambda shape: shape)
             if look(left['marker'][part]) == look(right['marker'][part]):
                 add('marker-distinct', pointer('levels', index, 'marker', part), right['marker'][part],
-                    f"different from {left['id']}", 'Each cue has to separate the levels without the others.')
+                    f"different from {left['id']}, not counting invisible characters", 'Each cue has to separate the levels without the others.')
         for mode in MODES:
             for vision in COLOR_VISION:
                 distance = delta_e(seen_as(left['marker'][mode], vision), seen_as(right['marker'][mode], vision))
