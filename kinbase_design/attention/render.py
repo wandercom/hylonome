@@ -8,6 +8,7 @@ import tempfile
 from jinja2 import Environment
 from . import contract as contracts
 from .feed import assess, ordered, read
+from ..storage import parse_json
 
 DRAWN, REPORT = ('index.html', 'feed.txt'), 'report.json'
 MARKER, MARKER_SCHEMA = '.attention-render.json', 'kinbase-attention-render/1'
@@ -147,15 +148,23 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def marked(files):
+    """The marker's bytes, given the checksum of each file that a run wrote."""
+    return json.dumps({'schema': MARKER_SCHEMA, 'files': files}, indent=2).encode() + b'\n'
+
+
 def earlier_files(out, source):
     """What an earlier run left in out, in the order to remove it. Anything else stops the run.
 
-    The marker vouches for the other files, and only while each still has the bytes it lists.
+    The marker vouches for the other files, and only while each still has the bytes it lists. A marker
+    that no run could have written vouches for nothing, itself included.
     """
     present = [out/name for name in (REPORT, *DRAWN, MARKER) if (out/name).is_symlink() or (out/name).exists()]
     try:
-        marker = json.loads((out/MARKER).read_bytes())
-        known = marker['files'] if marker == {'schema': MARKER_SCHEMA, 'files': dict(marker['files'])} else {}
+        data = (out/MARKER).read_bytes()
+        files = dict(parse_json(data)['files'])
+        ours = data == marked(files) and files.keys() <= {REPORT, *DRAWN} and all(isinstance(checksum, str) for checksum in files.values())
+        known = files if ours else {}
     except (OSError, ValueError, KeyError, TypeError):
         known = {}
     for path in present:
@@ -173,9 +182,8 @@ def publish(out, files):
     All bytes are written aside first. The marker is placed before the rest: a run that is cut short
     leaves no report, and only files that the next run knows as its own.
     """
-    marker = {'schema': MARKER_SCHEMA, 'files': {name: digest(data) for name, data in files.items()}}
     with tempfile.TemporaryDirectory(dir=out, prefix='.attention-') as aside:
-        ready = {MARKER: json.dumps(marker, indent=2).encode() + b'\n', **files}
+        ready = {MARKER: marked({name: digest(data) for name, data in files.items()}), **files}
         for name, data in ready.items():
             (Path(aside)/name).write_bytes(data)
         for name in ready:

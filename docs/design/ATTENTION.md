@@ -119,7 +119,7 @@ A feed (`kinbase-attention/1`) lists items with facts (`ask`, `replies_to` or `c
 optionally, where each one was `shown`. `check` returns each item's level, place and delivery, the
 cost, and findings in the usual shape. `render` draws an accepted feed as a page and as plain text.
 It first removes the page, text and report that an earlier run left in `--out`. A rejected feed leaves
-only its report, so an old page never goes on showing an ask as current. The report is put in place
+only its report, with the marker described below, so an old page never goes on showing an ask as current. The report is put in place
 last, so it never speaks for a page that isn't there. Runs into one folder wait for each other, so its
 page and report always come from one feed.
 
@@ -138,7 +138,7 @@ In the plain text, which has no links, each open ask carries its number in the l
 several, and a step names its ask the same way.
 
 A marker, `.attention-render.json`, lists a checksum of each file the run wrote. If one of those names
-holds anything else, such as the feed itself, or a page or report that was edited, the command stops
+holds anything else, such as the feed itself, or a page, report or marker that was edited, the command stops
 with exit code 2 and changes nothing.
 A product can adopt the contract without the renderer: the server that stores asks computes the
 level and refuses a malformed one.

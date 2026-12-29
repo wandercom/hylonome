@@ -655,6 +655,17 @@ def noted(path):
     path.write_text(json.dumps({**json.loads(path.read_text(encoding='utf-8')), 'notes': 'Seen by the operator.'}), encoding='utf-8')
 
 
+def listed(path, entry):
+    text = path.read_text(encoding='utf-8')
+    path.write_text(text.replace('\n  }\n', ',\n    ' + entry + '\n  }\n'), encoding='utf-8')
+
+
+def numbered(path):
+    marker = json.loads(path.read_text(encoding='utf-8'))
+    marker['files']['index.html'] = 7
+    path.write_text(json.dumps(marker, indent=2) + '\n', encoding='utf-8')
+
+
 @pytest.mark.parametrize('spoil', [
     lambda out: (out/'index.html').write_text('my own page', encoding='utf-8'),
     lambda out: (out/'feed.txt').write_text('my notes', encoding='utf-8'),
@@ -662,6 +673,10 @@ def noted(path):
     lambda out: (out/'report.json').write_text('[]', encoding='utf-8'),
     lambda out: noted(out/'report.json'),
     lambda out: noted(out/'.attention-render.json'),
+    lambda out: listed(out/'.attention-render.json', '"mine": 1e400'),
+    lambda out: listed(out/'.attention-render.json', '"mine": "a note"'),
+    lambda out: (out/'index.html').unlink() or numbered(out/'.attention-render.json'),
+    lambda out: (out/'.attention-render.json').write_text((out/'.attention-render.json').read_text(encoding='utf-8') + '\n', encoding='utf-8'),
     lambda out: (out/'.attention-render.json').unlink(),
 ])
 def test_a_file_it_did_not_write_stops_the_run_before_anything_changes(tmp_path, spoil):
