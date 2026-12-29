@@ -176,19 +176,19 @@ def test_optional_permission_failure_retains_core_snapshot_and_reports_gap(tmp_p
     assert any('403' in gap for gap in result['gaps'])
 
 @pytest.mark.parametrize("asked", [{"variables": True}, {"comments": True}, {"nodes": ["1:2"]}], ids=lambda asked: next(iter(asked)))
-@pytest.mark.parametrize("answer", ['{"meta": {}, "comments": [], "images": {}, "count": 1e400}', "[]"], ids=["overflow", "array"])
-def test_an_unusable_answer_to_an_optional_request_stops_the_pull(tmp_path, asked, answer):
+@pytest.mark.parametrize("answer", ['{"meta": {}, "comments": [], "images": {}, "count": 1e400}', "[]", " " * 400], ids=["overflow", "array", "too-long"])
+def test_an_unusable_answer_to_an_optional_request_stops_the_pull(tmp_path, monkeypatch, asked, answer):
     from io import BytesIO
     class Opener:
         def open(self, request, timeout):
             return BytesIO((json.dumps(SOURCE) if "/files/example?" in request.full_url else answer).encode())
     api = Client("token")
     api.opener = Opener()
-    assert snapshot(tmp_path, "example", "42", api)["artifact"]
-    before = sorted(tmp_path.rglob("*"))
-    with pytest.raises(ValueError, match="Figma returned"):
+    monkeypatch.setattr("kinbase_design.figma.MAX_RESPONSE", 300)
+    with pytest.raises(ValueError, match="Figma re"):
         snapshot(tmp_path, "example", "42", api, **asked)
-    assert sorted(tmp_path.rglob("*")) == before
+    assert not list(tmp_path.iterdir())  # Not even the tokens that the file itself gave.
+    assert snapshot(tmp_path, "example", "42", api)["artifact"]
 
 def test_render_rejects_unobserved_nodes_and_untrusted_hosts(tmp_path):
     from kinbase_design.figma_extra import download_png
