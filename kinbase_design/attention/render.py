@@ -164,7 +164,7 @@ def earlier_files(out, source):
     try:
         data = (out/MARKER).read_bytes()
         files = dict(parse_json(data)['files'])
-        ours = data == marked(files) and files.keys() in ({REPORT}, {REPORT, *DRAWN}) and all(re.fullmatch('[0-9a-f]{64}', checksum) for checksum in files.values())
+        ours = data == marked(files) and list(files) in ([REPORT], [*DRAWN, REPORT]) and all(re.fullmatch('[0-9a-f]{64}', checksum) for checksum in files.values())
         known = files if ours else {}
     except (OSError, ValueError, KeyError, TypeError):
         known = {}
