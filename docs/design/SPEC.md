@@ -499,6 +499,7 @@ CLI), no hosted service, no database.
   and routes authority questions through `kinbase questions`;
 - meaning: candidate mappings from source tokens to Vocabulary enums, local review, Kinbase
   certification, the contract check, and impact/definition answers (§12);
+- attention: levels from facts, the checks on what was shown, and its cost (§15);
 - workbench (web UI);
 - cli.
 
@@ -516,6 +517,7 @@ publishing rights.
 ```
 shared library root (own repo or a subfolder of a GitHub project)
   vocabulary/<version>/
+  attention/<version>/attention.json       levels, places, answers and marks (§15)
   languages/<id>/working.json
   languages/<id>/versions/<hash>.json      version + asset manifest
   languages/<id>/assets/sha256/<hash>      approved design assets
@@ -701,3 +703,26 @@ Boundaries:
   is reported as coverage. Adding a construct remains a Vocabulary decision.
 - Compliance is about values and construct contracts. Layout composition, margins and taste are
   not judged.
+
+## 15. Attention (EA)
+
+A language says what a thing looks like. It doesn't say whether the thing should be shown, where,
+or how loudly, and a person who is trying to work pays for each of those. Focus is the resource an
+interface spends (U). [ATTENTION.md](ATTENTION.md) holds the design and its evidence.
+
+- **Contract.** `library/attention/<version>/attention.json` owns the levels, places, answer forms,
+  marks and limits. It is separate from every language, so a level looks the same in all of them.
+- **Facts in, level out.** A feed states what is lost and by when, what was asked, or what changes.
+  `kinbase_design/attention/feed.py` assigns the level; a declared level is a violation.
+- **One place, one look, one way to answer (U).** The checker compares what was shown with the
+  contract: place, mark, copies, stale copies, and the control beside the statement. Two asks for one
+  `decision` are rejected, and an appearance that leaves out what was seen is unknown, not passed.
+- **Cost.** The checker counts reading, reading for nothing, switches, searches and hiccups.
+
+Boundaries:
+- The checker reads a feed and not a product's screens. Adopting it means that the product records
+  what it showed.
+- One feed is checked at a time. That every sender's asks reach one store, with one open ask for each
+  decision, is the product's to prove.
+- The contract ships its own colors. Taking them from a language's tokens is open: each language
+  would need marks that pass the same difference and contrast checks.

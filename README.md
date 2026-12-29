@@ -781,6 +781,22 @@ expressed as a construct yet: they would be built outside constructs and judged 
 only. Compliance means the page uses the language's values and constructs; it does not judge
 layout composition or taste.
 
+## Attention: what to show, where and how loudly
+
+Focus is a budget, and an interface spends it. The attention contract gives messages three marked
+levels (Now, Can wait, News), one place for each kind of thing, and buttons as the way to answer.
+Levels come from facts such as what is lost and by when; a sender can't pick one.
+
+```sh
+python -m kinbase_design attention contract
+python -m kinbase_design attention check --feed examples/attention/feed.json
+python -m kinbase_design attention render --feed examples/attention/feed.json --out /tmp/attention
+```
+
+`check` returns 1 for a rejected feed and counts what it cost the person: messages read, read for
+nothing, switches, searches for a button, and extra presses. The rules, the evidence for each and
+the limits are in [docs/design/ATTENTION.md](docs/design/ATTENTION.md).
+
 ## Updating the current language
 
 The workbench **Describe a design change** form interprets free-form feedback through the
