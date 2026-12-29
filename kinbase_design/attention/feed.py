@@ -13,8 +13,10 @@ ASK_STATES = ('open', 'answered', 'withdrawn', 'replaced', 'expired')
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#-]*')
 NUMBERED = re.compile(r'(?m)^\s*\d+[.)]\s')
 STEP_STATES = ('done', 'doing', 'next')
-# Characters that draw nothing but aren't in Unicode's format category: joiners, fillers, variation selectors.
-BLANK = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\ufe00-\ufe0f\U000e0100-\U000e01ef]')
+# Unicode's Default_Ignorable_Code_Point, which a screen leaves out, and the blank Braille pattern.
+BLANK = re.compile('[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f'
+                   '\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a'
+                   '\U000e0000-\U000e0fff]')
 ID_RULE = 'letters, digits and . _ : / # -, starting with a letter or digit'
 
 
@@ -31,7 +33,7 @@ def moment(value, name):
 def as_seen(text):
     """Text as a person tells it apart on a screen: no invisible characters, one space, no case."""
     plain = BLANK.sub('', unicodedata.normalize('NFKC', text))
-    plain = ''.join(c for c in plain if unicodedata.category(c) != 'Cf')
+    plain = ''.join(c for c in plain if c.isspace() or unicodedata.category(c) not in ('Cc', 'Cf'))
     return ' '.join(plain.split()).casefold()
 
 
@@ -61,6 +63,8 @@ def read(path):
         raise ValueError('Expected an attention feed with schema ' + SCHEMA)
     feed = {'items': [], 'work': [], **feed}
     moment(feed.get('at'), 'at')
+    if not isinstance(feed.get('quiet', False), bool):
+        raise ValueError('quiet must be true or false')
     for item in shaped(feed['items'], list, 'items'):
         shaped(item, dict, 'Every item')
         for member in ('id', 'work', 'statement'):
@@ -185,11 +189,11 @@ def answer_findings(contract, ask, at, add):
 
 
 def unobserved(item, shown):
-    """What an appearance of an ask leaves out, and so cannot vouch for."""
-    if not item.get('ask'):
-        return []
-    known = {'text': says(shown.get('text')), 'state': shown.get('state') in ASK_STATES,
-             'control': isinstance(shown.get('control'), bool)}
+    """What an appearance leaves out, and so cannot vouch for: its place, and for an ask what the person saw."""
+    known = {'place': says(shown.get('place'))}
+    if item.get('ask'):
+        known |= {'text': says(shown.get('text')), 'state': shown.get('state') in ASK_STATES,
+                  'control': isinstance(shown.get('control'), bool)}
     return [member for member, ok in known.items() if not ok]
 
 
@@ -199,12 +203,12 @@ def shown_findings(contract, level, item, at, add):
     state = item['ask']['state'] if item.get('ask') else None
     for index, shown in enumerate(appearances):
         where = [*at, 'shown', index]
-        if shown.get('place') != definition['place']:
+        if says(shown.get('place')) and shown['place'] != definition['place']:
             add('place', [*where, 'place'], definition['place'],
                 f"{level} is always in {definition['place']}; a person looks for it there.")
         for member in unobserved(item, shown):
             add('unobserved', [*where, member], f'what was shown in {member}',
-                'An ask that was shown passes only on evidence of what the person saw.', 'missing')
+                'What was shown passes only on evidence of where it was, and of what the person saw.', 'missing')
         if state and shown.get('state', state) != state:
             add('stale', [*where, 'state'], state, 'This copy still says something the ask itself no longer says.')
         elif state and state != 'open' and says(shown.get('text')) and displayed(shown['text']) != displayed(item['ask'].get('outcome')):
@@ -233,12 +237,15 @@ def cost(contract, placed, again):
         result['hiccups'] += max(0, item.get('presses', 0) - 1)
         pushed = [s for s in item.get('shown', []) if s.get('place') != contracts.home(contract, 'record')]
         for index, shown in enumerate(pushed):
+            if not says(shown.get('place')):
+                result['unknown'] += 1  # It may have been the record, so nothing else can be counted.
+                continue
             result['read'] += 1
             result['words'] += len(shown.get('text', item['statement']).split())
             looks = shown.get('state', ask['state']) if ask else None
             result['read_for_nothing'] += bool(index or ask and looks != ask['state'] or id(item) in again
                                                or homes[level]['delivery'] == 'never')
-            result['switches'] += bool(ask and shown.get('place') != contracts.home(contract, 'now'))
+            result['switches'] += bool(ask and shown['place'] != contracts.home(contract, 'now'))
             result['searches'] += looks == 'open' and shown.get('control') is False
             result['unknown'] += bool(unobserved(item, shown))
     return result

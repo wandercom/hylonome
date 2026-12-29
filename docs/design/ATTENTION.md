@@ -101,7 +101,8 @@ here supports a conversion.
 - `switches`: asks met outside the place where they are answered.
 - `searches`: asks shown without their control.
 - `hiccups`: presses after the first that one answer took.
-- `unknown`: asks shown with no record of their text, state or control. Such a feed isn't accepted
+- `unknown`: things shown with no record of their place, and asks with none of their text, state or control.
+  Without a place, nothing else is counted. Such a feed isn't accepted
   (`unobserved`), because a zero under `searches` would only mean that nobody looked.
 
 A reply counts. So does an apology for an earlier message.

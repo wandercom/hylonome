@@ -160,7 +160,8 @@ def test_what_nobody_observed_is_unknown_and_does_not_pass(contract, member):
     ({'ask': ask()}, [appearance(marker='🔴')], {'marker'}),
     ({'ask': ask()}, [appearance(word='Whenever')], {'marker'}),
     ({'ask': ask()}, [appearance(control=False)], {'control-with-statement'}),
-    ({'ask': ask()}, [{key: value for key, value in appearance().items() if key != 'place'}], {'place'}),
+    ({'ask': ask()}, [{key: value for key, value in appearance().items() if key != 'place'}], {'unobserved'}),
+    ({}, [{'text': 'Nobody noted where.'}], {'unobserved'}),
     ({'ask': ask()}, [appearance(text=' \u200b')], {'unobserved'}),
     # Closed, in its place and without a button, but still wearing the question.
     ({'ask': ask('answered', outcome='Sent.')}, [appearance('record', None, None, state='answered', control=False)], {'stale'}),
@@ -240,7 +241,7 @@ def test_one_record_per_ask_and_one_reply_per_question(contract):
     assert rules(assess(contract, item('a', replies_to='q'), item('b', replies_to='q'))) == {'one-reply'}
 
 
-@pytest.mark.parametrize('blank', [' ', '\u200b', '\ufe0f', '\u3164', '\U000e0100', ['the discount'], 7, None])
+@pytest.mark.parametrize('blank', [' ', '\u200b', '\ufe0f', '\u3164', '\U000e0100', '\u2065', '\ufff0', '\x01', ['the discount'], 7, None])
 def test_a_fact_that_says_nothing_earns_no_level(contract, blank):
     urgent = assess(contract, item(ask=ask(loss=loss('2027-03-02T10:00:00-06:00', what=blank))))
     assert (rules(urgent), urgent['items'][0]['level']) == ({'loss'}, 'can-wait')
@@ -278,6 +279,12 @@ def test_cost_counts_a_repeated_decision_and_a_closed_ask_sent_to_the_conversati
     assert (closed['read_for_nothing'], closed['searches']) == (1, 0)
 
 
+def test_an_appearance_with_no_place_is_counted_as_unknown_and_nothing_else(contract):
+    nowhere = {**appearance(control=False), 'place': None}
+    counted = assess(contract, item(ask=ask(), shown=[nowhere]))['cost']
+    assert counted.pop('unknown') == 1 and set(counted.values()) == {0}
+
+
 def test_shipped_contract_passes_its_own_checks(contract):
     assert attention.validate(contract) == []
 
@@ -293,6 +300,7 @@ def test_shipped_contract_passes_its_own_checks(contract):
     (lambda c: c['levels'][0].update(place='conversation'), 'ask-place'),
     (lambda c: c['levels'][1].update(place='record'), 'ask-place'),
     (lambda c: c['levels'][2].update(place='asks'), 'ask-place'),
+    (lambda c: c['levels'][4].update(place='conversation'), 'record-place'),
     (lambda c: c['levels'][0]['marker'].update(shape='octagon'), 'marker-shape'),
     (lambda c: c['levels'][0]['marker'].update(shape=['circle']), 'marker-shape'),
 ])
@@ -359,6 +367,15 @@ def test_the_page_and_the_text_say_why_words_are_needed_and_lead_a_due_step_to_i
     assert 'It is signed by them.' in markup and 'It is signed by them.' in text
     assert 'id="item-note#1"' in markup and '<a href="#item-note%231">Write the note</a>' in markup
     assert text.count('The card needs a note.') == 1 and 'Answer in Needs you, under Invoice' in text
+    assert 'id="why-note#1"' in markup and 'aria-describedby="why-note#1"' in markup
+
+
+def test_a_step_names_one_ask_when_its_work_has_several(contract):
+    asks = [item(id, statement=f'Decide {id}.', ask=ask(), at=f'2027-03-01T0{hour}:00:00-06:00') for id, hour in (('b', 9), ('a', 8))]
+    for id, number in (('a', 1), ('b', 2)):
+        work = [{'title': 'Bill', 'steps': [{'text': 'Decide', 'owner': 'person', 'state': 'doing', 'ask': id}]}]
+        text = attention.plain_text(contract, {'at': AT, 'items': asks, 'work': work})
+        assert f'under Invoice ({number} of 2)' in text and text.index('Decide a.') < text.index('Decide b.')
 
 
 def test_a_record_place_with_another_name_is_still_the_record(contract):
@@ -596,10 +613,14 @@ def members(value, path=()):
 
 
 @pytest.mark.parametrize('wrong', [['agent'], {'is': 'agent'}, None, 7])
-def test_a_wrong_type_anywhere_in_a_feed_is_a_usage_error_or_a_finding_never_a_crash(contract, tmp_path, wrong):
-    from kinbase_design.attention.render import page
+def test_a_wrong_type_anywhere_in_a_feed_is_refused_at_that_field(contract, tmp_path, wrong):
     feed, path = json.loads((ROOT/'examples/attention/feed.json').read_text(encoding='utf-8')), tmp_path/'feed.json'
+    feed['quiet'] = False
+    feed['items'][0]['presses'] = 1
+    assert attention.assess(contract, feed)['accepted']
     for *parents, last in members(feed):
+        if last == 'presses' and wrong == 7:
+            continue  # The one field that is a number.
         spoiled = deepcopy(feed)
         target = spoiled
         for key in parents:
@@ -607,8 +628,22 @@ def test_a_wrong_type_anywhere_in_a_feed_is_a_usage_error_or_a_finding_never_a_c
         target[last] = wrong
         path.write_text(json.dumps(spoiled), encoding='utf-8')
         try:
-            read = attention.feed.read(path)
+            report = attention.assess(contract, attention.feed.read(path))
         except ValueError:
             continue
-        if attention.assess(contract, read)['accepted']:
-            assert page(contract, read) and attention.plain_text(contract, read)
+        at = '/' + '/'.join(map(str, (*parents, last)))
+        assert not report['accepted'] and any(
+            found == at or found.startswith(at + '/') or at.startswith(found + '/')
+            for found in (finding['pointer'] for finding in report['findings'])), (at, report['findings'])
+
+
+def test_contract_and_check_work_where_there_are_no_file_locks():
+    code = ("import sys; sys.modules['fcntl'] = None\n"
+            'from pathlib import Path\nfrom kinbase_design import attention\n'
+            "library, feed = Path('library'), Path('examples/attention/feed.json')\n"
+            "assert attention.check(library, feed)['accepted']\n"
+            "try: attention.render(library, feed, 'never-made')\n"
+            "except OSError as error: assert 'file locks' in str(error) and not Path('never-made').exists()\n"
+            "else: raise SystemExit('rendered without a lock')")
+    result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr

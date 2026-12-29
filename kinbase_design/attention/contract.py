@@ -62,6 +62,9 @@ def validate(contract):
             add('ask-place', pointer('levels', index, 'place'), level['place'],
                 'the place with controls for ' + ' and '.join(ASKING) + ', and another place for every other level',
                 'Buttons belong to open asks alone, and open asks to the one place that has buttons.')
+    if sum(level['place'] == home(contract, 'record') for level in contract['levels']) > 1:
+        add('record-place', '/levels', contract['levels'], 'a place for the record alone',
+            'What is kept without being sent cannot share a place with what the person reads.')
     answering = [name for name, place in contract['places'].items() if place['controls']]
     if len(answering) != 1 or not all(contract['places'][name]['live'] for name in answering):
         add('one-asking-place', '/places', contract['places'], 'exactly one place with controls, and it is live',

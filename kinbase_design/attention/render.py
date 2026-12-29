@@ -1,6 +1,5 @@
 """Draw one feed as plain text and as a page. Level, place and answer come from the contract."""
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -22,8 +21,14 @@ def groups(contract, feed):
             for name, place in contract['places'].items()]
 
 
-def open_asks(feed):
-    return {item['id']: item for item in feed['items'] if item.get('ask') and item['ask']['state'] == 'open'}
+def open_asks(contract, feed):
+    return {item['id']: item for _, item in ordered(contract, feed) if item.get('ask') and item['ask']['state'] == 'open'}
+
+
+def where(asks, id):
+    """Name an ask without repeating it: by its work, and by its number when the work has several."""
+    beside = [other for other, item in asks.items() if item['work'] == asks[id]['work']]
+    return asks[id]['work'] + (f' ({beside.index(id) + 1} of {len(beside)})' if len(beside) > 1 else '')
 
 
 def answer_text(answer):
@@ -39,7 +44,7 @@ def answer_text(answer):
 def plain_text(contract, feed):
     """The whole design with only emoji, words and order."""
     markers, lines = {level['id']: level['marker'] for level in contract['levels']}, []
-    asks, record = open_asks(feed), contracts.home(contract, 'record')
+    asks, record = open_asks(contract, feed), contracts.home(contract, 'record')
     needs = contract['places'][contracts.home(contract, 'now')]['title']
     for name, place, items in groups(contract, feed):
         lines += [place['title'].upper(), '']
@@ -61,7 +66,7 @@ def plain_text(contract, feed):
                     done = '✓ ' if step['state'] == 'done' else ''
                     lines.append(f"   {contract['steps'][step['owner']]['plain']} {done}{step['text']}")
                     if step.get('ask') in asks:
-                        lines.append(f"     Answer in {needs}, under {asks[step['ask']]['work']}")
+                        lines.append(f"     Answer in {needs}, under {where(asks, step['ask'])}")
                 lines.append('')
     return '\n'.join(lines).rstrip() + '\n'
 
@@ -110,10 +115,10 @@ li.done{color:var(--soft)}
 <h3>{% if marker %}<span class="mark{{ ' fill' if marker.fill }}" style="--level:var(--{{ level }})"><svg viewBox="0 0 16 16" aria-hidden="true">{{ shapes[marker.shape]|safe }}</svg>{{ marker.word }}</span> {% endif %}{{ item.work }}</h3>
 <p>{{ ask.outcome if ask and not open else item.statement }}</p>
 {% if open %}{% if ask.loss %}<p class="soft">If it waits: {{ ask.loss.what }} (<time datetime="{{ ask.loss.by }}">{{ ask.loss.by }}</time>)</p>{% endif %}
-{% set answer = ask.answer %}{% if answer.form == 'words' %}<p class="soft">{{ answer.why }}</p>{% endif %}
+{% set answer = ask.answer %}{% if answer.form == 'words' %}<p class="soft" id="why-{{ item.id }}">{{ answer.why }}</p>{% endif %}
 <div class="answer">
 {% if answer.form == 'choose' %}{% for option in answer.options %}<button type="button">{{ option.label }}</button>{% endfor %}
-{% elif answer.form == 'words' %}<label class="field">{{ answer.prompt }}<input type="text"></label><button type="button">{{ answer.submit }}</button>
+{% elif answer.form == 'words' %}<label class="field">{{ answer.prompt }}<input type="text" aria-describedby="why-{{ item.id }}"></label><button type="button">{{ answer.submit }}</button>
 {% else %}<button type="button">{{ answer.open }}</button><button type="button">{{ answer.done }}</button>{% endif %}
 </div>{% endif %}
 </article>
@@ -130,7 +135,7 @@ li.done{color:var(--soft)}
 
 def page(contract, feed):
     return Environment(autoescape=True, trim_blocks=True).from_string(PAGE).render(
-        groups=groups(contract, feed), feed=feed, record=contracts.home(contract, 'record'), asks=open_asks(feed), shapes=contracts.SHAPES, steps=contract['steps'],
+        groups=groups(contract, feed), feed=feed, record=contracts.home(contract, 'record'), asks=open_asks(contract, feed), shapes=contracts.SHAPES, steps=contract['steps'],
         markers={level['id']: level['marker'] for level in contract['levels']},
         marked=[level for level in contract['levels'] if level['marker']],
         light=contract['surfaces']['light'], dark=contract['surfaces']['dark'])
@@ -178,6 +183,10 @@ def publish(out, files):
 @contextmanager
 def alone(out):
     """One run at a time in this folder, so its page and its report always come from one feed."""
+    try:
+        import fcntl
+    except ImportError:
+        raise OSError('render needs file locks that this system does not have; contract and check work without them') from None
     out.mkdir(parents=True, exist_ok=True)
     folder = os.open(out, os.O_RDONLY)
     try:
