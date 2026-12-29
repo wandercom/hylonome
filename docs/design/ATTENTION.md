@@ -31,6 +31,9 @@ Three marked levels, because each must call for a different response. Two shades
 to know" ask for the same response, so they are one level, and a level that asks for no response
 at all is silence.
 
+A fact has to say something. A loss, a change or an outcome that is blank, or isn't text, earns no
+level and is rejected (`loss`, `changes`, `outcome`).
+
 The mark comes first, before the subject. It carries color, shape and word together, so the level
 survives a monochrome screen, a color vision deficiency and a plain-text channel. Order is by level;
 inside Now, the earliest loss is first; everywhere else, the oldest is first, so an item never
@@ -94,7 +97,7 @@ what each one becomes:
 here supports a conversion.
 
 - `read`, `words`: what was put in front of the person.
-- `read_for_nothing`: things sent that were record, repeated, or already out of date.
+- `read_for_nothing`: things sent that were record, a copy, a decision asked again, or already out of date.
 - `switches`: asks met outside the place where they are answered.
 - `searches`: asks shown without their control.
 - `hiccups`: presses after the first that one answer took.
@@ -116,7 +119,8 @@ optionally, where each one was `shown`. `check` returns each item's level, place
 cost, and findings in the usual shape. `render` draws an accepted feed as a page and as plain text.
 It first removes the page, text and report that an earlier run left in `--out`. A rejected feed leaves
 only its report, so an old page never goes on showing an ask as current. The report is put in place
-last, so it never speaks for a page that isn't there.
+last, so it never speaks for a page that isn't there. Runs into one folder wait for each other, so its
+page and report always come from one feed.
 
 A marker, `.attention-render.json`, lists a checksum of each file the run wrote. If one of those names
 holds anything else, such as the feed itself, or a page or report that was edited, the command stops

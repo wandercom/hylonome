@@ -4,12 +4,15 @@ Expected levels, places and marks are authored here from docs/design/ATTENTION.m
 back from the contract under test. Fixtures are invented messages.
 """
 from copy import deepcopy
+import hashlib
 from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Thread
+import time
 import pytest
 from kinbase_design import attention
 from kinbase_design.findings import location
@@ -112,7 +115,7 @@ def test_a_decision_id_in_other_capitals_is_the_same_decision(contract):
 ])
 def test_only_an_open_ask_has_a_control(contract, facts, expected):
     state = facts.get('ask', {}).get('state')
-    seen = appearance('record', None, None, state=state)
+    seen = appearance('record', None, None, state=state, text=facts.get('ask', {}).get('outcome', 'The invoice is ready.'))
     assert rules(assess(contract, item(**facts, shown=[seen]))) == expected
     assert rules(assess(contract, item(**facts, shown=[{**seen, 'control': False}]))) == set()
 
@@ -157,6 +160,11 @@ def test_what_nobody_observed_is_unknown_and_does_not_pass(contract, member):
     ({'ask': ask()}, [appearance(marker='🔴')], {'marker'}),
     ({'ask': ask()}, [appearance(word='Whenever')], {'marker'}),
     ({'ask': ask()}, [appearance(control=False)], {'control-with-statement'}),
+    ({'ask': ask()}, [{key: value for key, value in appearance().items() if key != 'place'}], {'place'}),
+    ({'ask': ask()}, [appearance(text=' \u200b')], {'unobserved'}),
+    # Closed, in its place and without a button, but still wearing the question.
+    ({'ask': ask('answered', outcome='Sent.')}, [appearance('record', None, None, state='answered', control=False)], {'stale'}),
+    ({'ask': ask('answered', outcome='Sent.')}, [appearance('record', None, None, state='answered', control=False, text='Sent.')], set()),
     ({'ask': ask()}, [appearance(), appearance()], {'one-appearance'}),
     # The same ask again as a list to type a number from, under its own buttons.
     ({'ask': ask()}, [appearance(control=True), appearance('conversation', None, None, text='Which?\n1. Send it\n2. Keep it')],
@@ -232,6 +240,15 @@ def test_one_record_per_ask_and_one_reply_per_question(contract):
     assert rules(assess(contract, item('a', replies_to='q'), item('b', replies_to='q'))) == {'one-reply'}
 
 
+@pytest.mark.parametrize('blank', [' ', '\u200b', ['the discount'], 7])
+def test_a_fact_that_says_nothing_earns_no_level(contract, blank):
+    urgent = assess(contract, item(ask=ask(loss=loss('2027-03-02T10:00:00-06:00', what=blank))))
+    assert (rules(urgent), urgent['items'][0]['level']) == ({'loss'}, 'can-wait')
+    news = assess(contract, item(changes=blank))
+    assert (rules(news), news['items'][0]['delivery']) == ({'changes'}, 'never')
+    assert rules(assess(contract, item(ask=ask('answered', outcome=blank)))) == {'outcome'}
+
+
 def test_work_waiting_on_a_person_has_something_to_press(contract):
     def work(link):
         return [{'title': 'Backup', 'steps': [{'text': 'Make the key', 'owner': 'person', 'state': 'doing', 'ask': link}]}]
@@ -252,6 +269,15 @@ def test_cost_counts_reading_switching_searching_and_hiccups(contract):
                               'unknown': 0}
 
 
+def test_cost_counts_a_repeated_decision_and_a_closed_ask_sent_to_the_conversation(contract):
+    repeat = assess(contract, item('a', ask=ask(decision='invoice-7'), shown=[appearance()]),
+                    item('b', ask=ask(decision='invoice-7'), shown=[appearance()]))['cost']
+    assert (repeat['read'], repeat['read_for_nothing']) == (2, 1)
+    closed = assess(contract, item(ask=ask('answered', outcome='Sent.'), shown=[
+        appearance('conversation', None, None, state='answered', control=False, text='Sent.')]))['cost']
+    assert (closed['read_for_nothing'], closed['searches']) == (1, 0)
+
+
 def test_shipped_contract_passes_its_own_checks(contract):
     assert attention.validate(contract) == []
 
@@ -264,6 +290,10 @@ def test_shipped_contract_passes_its_own_checks(contract):
     (lambda c: c['levels'][3].update(marker={'plain': '🟩', 'shape': 'bar', 'word': 'Fyi', 'light': '#1b6e3c', 'dark': '#7ddc9a'}), 'marked-levels'),
     (lambda c: c['places']['conversation'].update(controls=True), 'one-asking-place'),
     (lambda c: c['places']['asks'].update(live=False), 'one-asking-place'),
+    (lambda c: c['levels'][0].update(place='conversation'), 'ask-place'),
+    (lambda c: c['levels'][1].update(place='record'), 'ask-place'),
+    (lambda c: c['levels'][2].update(place='asks'), 'ask-place'),
+    (lambda c: c['levels'][0]['marker'].update(shape='octagon'), 'marker-shape'),
 ])
 def test_a_contract_that_blurs_the_levels_is_rejected(contract, change, rule):
     change(contract)
@@ -281,7 +311,7 @@ class Page(HTMLParser):
         attrs = dict(attrs)
         self.place = attrs.get('data-attention-place', self.place)
         if tag == 'article':
-            self.articles.append({'id': attrs.get('id'), 'level': attrs.get('data-attention-level'),
+            self.articles.append({'id': (attrs.get('id') or '').removeprefix('item-'), 'level': attrs.get('data-attention-level'),
                                   'place': self.place, 'words': [], 'controls': []})
         elif tag in {'button', 'input'} and self.articles:
             self.articles[-1]['controls'].append(attrs.get('type'))
@@ -319,10 +349,29 @@ def test_untrusted_text_is_escaped(contract):
     assert '<script>' not in markup and '&lt;script&gt;' in markup
 
 
+def test_the_page_and_the_text_say_why_words_are_needed_and_lead_a_due_step_to_its_ask(contract):
+    from kinbase_design.attention.render import page
+    words = {'form': 'words', 'prompt': 'Your note', 'why': 'It is signed by them.', 'submit': 'Use this note'}
+    feed = {'at': AT, 'items': [item('note#1', statement='The card needs a note.', ask={'state': 'open', 'answer': words})],
+            'work': [{'title': 'Card', 'steps': [{'text': 'Write the note', 'owner': 'person', 'state': 'doing', 'ask': 'note#1'}]}]}
+    markup, text = page(contract, feed), attention.plain_text(contract, feed)
+    assert 'It is signed by them.' in markup and 'It is signed by them.' in text
+    assert 'id="item-note#1"' in markup and '<a href="#item-note%231">Write the note</a>' in markup
+    assert text.count('The card needs a note.') == 2 and 'In Needs you: The card needs a note.' in text
+
+
+def test_no_item_id_takes_a_heading_s_id_and_no_control_can_submit(contract):
+    from kinbase_design.attention.render import page
+    items = [item(name, statement=f'Item {name}.') for name in ('asks', 'conversation', 'record')]
+    markup = page(contract, {'at': AT, 'work': [], 'items': [*items, item(ask=ask())]})
+    ids = [part.split('"')[0] for part in markup.split(' id="')[1:]]
+    assert len(ids) == len(set(ids)) == 7 and '<form' not in markup
+
+
 def widest(contract):
     """A feed the checker accepts, with the longest unbroken text each field allows."""
     options = [{'label': letter*contract['limits']['label_characters']} for letter in 'WMNH']
-    words = {'form': 'words', 'prompt': 'P'*80, 'why': 'Theirs.', 'submit': 'W'*32}
+    words = {'form': 'words', 'prompt': 'P'*80, 'why': 'W'*80, 'submit': 'W'*32}
     return {'schema': attention.feed.SCHEMA, 'at': AT, 'items': [
         item('choose', work='W'*80, statement='W'*160, ask={'state': 'open', 'loss': loss('2027-03-02T12:00:00-06:00', 'W'*80),
                                                            'answer': {'form': 'choose', 'options': options}}),
@@ -454,7 +503,34 @@ def test_a_run_that_fails_leaves_no_report_and_can_be_run_again(tmp_path, monkey
     assert attention.render(ROOT/'library', feed, out)['built'] and contents(out) == before
 
 
+def test_two_runs_into_one_folder_never_mix_their_files(tmp_path, monkeypatch):
+    out, failed, replace = tmp_path/'out', [], os.replace
+    monkeypatch.setattr(os, 'replace', lambda source, target: time.sleep(.01) or replace(source, target))
+    feed = json.loads((ROOT/'examples/attention/feed.json').read_text(encoding='utf-8'))
+    for name in ('one', 'two'):
+        feed['items'][-1]['statement'] = f'This is feed {name}.'
+        (tmp_path/f'{name}.json').write_text(json.dumps(feed), encoding='utf-8')
+
+    def repeat(name):
+        try:
+            for _ in range(4):
+                attention.render(ROOT/'library', tmp_path/f'{name}.json', out)
+        except Exception as error:
+            failed.append(error)
+
+    runs = [Thread(target=repeat, args=(name,)) for name in ('one', 'two')]
+    for run_ in runs:
+        run_.start()
+    for run_ in runs:
+        run_.join()
+    marker = json.loads((out/'.attention-render.json').read_text(encoding='utf-8'))['files']
+    left = {name: hashlib.sha256(data).hexdigest() for name, data in contents(out).items() if name != '.attention-render.json'}
+    assert failed == [] and left == marker
+
+
 @pytest.mark.parametrize('change', [
+    lambda feed: feed['work'][0]['steps'][1].update(ask=['key']),
+    lambda feed: feed['work'][0]['steps'][1].update(ask={'id': 'key'}),
     lambda feed: feed.update(schema='other/1'),
     lambda feed: feed.update(at='2027-03-02T09:00:00'),
     lambda feed: feed['items'][0].update(statement=' '),

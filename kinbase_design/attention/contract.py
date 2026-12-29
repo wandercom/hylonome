@@ -7,6 +7,9 @@ from ..storage import identifier, inside, read_json
 
 SCHEMA = 'kinbase-attention-contract/1'
 MODES = ('light', 'dark')
+ASKING = ('now', 'can-wait')
+SHAPES = {'circle': '<circle cx="8" cy="8" r="7"/>', 'diamond': '<path d="M8 0l8 8-8 8-8-8z"/>',
+          'square': '<path d="M1 1h14v14H1z"/>'}
 
 # Machado, Oliveira and Fernandes (2009), severity 1.0, applied to linear sRGB.
 COLOR_VISION = {
@@ -50,6 +53,10 @@ def validate(contract):
         if level['place'] not in contract['places']:
             add('level-place', pointer('levels', index, 'place'), level['place'], 'a declared place',
                 f"{level['id']} has nowhere to appear.")
+        elif contract['places'][level['place']]['controls'] != (level['id'] in ASKING):
+            add('ask-place', pointer('levels', index, 'place'), level['place'],
+                'the place with controls for ' + ' and '.join(ASKING) + ', and another place for every other level',
+                'Buttons belong to open asks alone, and open asks to the one place that has buttons.')
     answering = [name for name, place in contract['places'].items() if place['controls']]
     if len(answering) != 1 or not all(contract['places'][name]['live'] for name in answering):
         add('one-asking-place', '/places', contract['places'], 'exactly one place with controls, and it is live',
@@ -67,6 +74,9 @@ def validate(contract):
                         f"CIEDE2000 of at least {limits['color_difference']} from {left['id']}",
                         f"With {vision} vision in {mode} mode the difference is {distance:.1f}.")
     for index, level in levels:
+        if level['marker']['shape'] not in SHAPES:
+            add('marker-shape', pointer('levels', index, 'marker', 'shape'), level['marker']['shape'],
+                'one of: ' + ', '.join(SHAPES), 'A shape that nothing can draw leaves the mark with one cue fewer.')
         for mode in MODES:
             for surface in contract['surfaces'][mode]:
                 ratio = contrast(color(level['marker'][mode]), color(surface))
