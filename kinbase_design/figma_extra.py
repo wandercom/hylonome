@@ -25,13 +25,13 @@ def download_png(api, url):
     except (HTTPError, URLError, TimeoutError, OSError):
         raise ValueError('Figma rendered image download failed') from None
     if len(data) > MAX_UPLOAD_BYTES:
-        raise ValueError('Figma rendered image exceeds upload limit')
+        raise UnusableResponse('Figma rendered image exceeds upload limit')
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.format != 'PNG': raise ValueError('Figma render is not PNG')
+            if image.format != 'PNG': raise UnusableResponse('Figma render is not PNG')
             image.verify()
     except (OSError, Image.DecompressionBombError):
-        raise ValueError('Invalid or oversized Figma render') from None
+        raise UnusableResponse('Invalid or oversized Figma render') from None
     return data
 
 
@@ -77,6 +77,7 @@ def acquire(api, file_key, version, document, nodes=(), variables=False, comment
                     files[name]=data
                     extras.append((name,data,'image'))
                     observations.append({'kind':'render','node_id':node,'file_version':version,'member':name})
+                except UnusableResponse:raise
                 except ValueError as exc:gaps.append(str(exc))
         except UnusableResponse:raise
         except ValueError as exc:gaps.append(str(exc))
@@ -93,7 +94,6 @@ def acquire(api, file_key, version, document, nodes=(), variables=False, comment
                 tokens=color_tokens(payload)
                 if tokens:
                     data=encode(tokens);files['variable-colors.json']=data
-                    if len(data)>MAX_UPLOAD_BYTES:raise ValueError('color tokens exceed upload limit')
                     extras.append(('variable-colors.json',data,'dtcg'))
                 gaps.append('Non-color variables and unresolved aliases retained as raw evidence, not converted')
         except UnusableResponse:raise  # What was asked for would be missing from a pull that looks complete.

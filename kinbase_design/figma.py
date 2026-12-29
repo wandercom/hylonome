@@ -6,7 +6,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .artifacts import import_bytes
-from .artifacts.bundle import import_bundle
+from .artifacts.bundle import import_bundle, within_limits
+from .config import MAX_UPLOAD_BYTES
 from .storage import parse_json
 
 MAX_RESPONSE = 100 * 1024 * 1024
@@ -132,10 +133,14 @@ def snapshot(workspace, file_key, version=None, api=None, nodes=(), variables=Fa
     encode = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
     from .figma_extra import acquire
     files, extras, observations, gaps = acquire(api, file_key, actual, source['document'], nodes, variables, comments)
-    # Nothing is stored until every requested answer has been read, so a pull that stops leaves nothing behind.
-    children = [{'artifact': import_bytes(workspace, data, name, kind), 'location': name}
-                for name, data, kind in [*([('tokens.json', encode(tokens), 'dtcg')] if tokens else []), *extras]]
     files.update({'figma.json': encode(source), 'tokens.json': encode(tokens), 'observations.json': encode(observations)})
+    parts = [*([('tokens.json', files['tokens.json'], 'dtcg')] if tokens else []), *extras]
+    # Nothing is stored until every requested answer is read and every size is checked, so a refused pull leaves nothing behind.
+    within_limits(files)
+    for name, data, _ in parts:
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f'Figma {name} exceeds upload limit')
+    children = [{'artifact': import_bytes(workspace, data, name, kind), 'location': name} for name, data, kind in parts]
     selection = {'source_nodes': source_nodes} if source_nodes else {}
     artifact = import_bundle(workspace, files,
                              'figma-export', {'children': children, 'source': {'provider': 'figma',

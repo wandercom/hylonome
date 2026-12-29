@@ -178,17 +178,52 @@ def test_optional_permission_failure_retains_core_snapshot_and_reports_gap(tmp_p
 @pytest.mark.parametrize("asked", [{"variables": True}, {"comments": True}, {"nodes": ["1:2"]}], ids=lambda asked: next(iter(asked)))
 @pytest.mark.parametrize("answer", ['{"meta": {}, "comments": [], "images": {}, "count": 1e400}', "[]", " " * 400], ids=["overflow", "array", "too-long"])
 def test_an_unusable_answer_to_an_optional_request_stops_the_pull(tmp_path, monkeypatch, asked, answer):
-    from io import BytesIO
-    class Opener:
-        def open(self, request, timeout):
-            return BytesIO((json.dumps(SOURCE) if "/files/example?" in request.full_url else answer).encode())
-    api = Client("token")
-    api.opener = Opener()
+    api = answering(**{"/": answer.encode()})
     monkeypatch.setattr("kinbase_design.figma.MAX_RESPONSE", 300)
     with pytest.raises(ValueError, match="Figma re"):
         snapshot(tmp_path, "example", "42", api, **asked)
     assert not list(tmp_path.iterdir())  # Not even the tokens that the file itself gave.
     assert snapshot(tmp_path, "example", "42", api)["artifact"]
+
+class Answers:
+    """Figma and its image host, each answer chosen by a part of its address."""
+    def __init__(self, **answers):
+        self.answers = {"/files/example?": json.dumps(SOURCE).encode(), **answers}
+
+    def open(self, request, timeout):
+        from io import BytesIO
+        return BytesIO(next(answer for part, answer in self.answers.items() if part in request.full_url))
+
+def answering(**answers):
+    api = Client("token")
+    api.opener = Answers(**answers)
+    return api
+
+def png():
+    from io import BytesIO
+    from PIL import Image
+    data = BytesIO()
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(data, format="PNG")
+    return data.getvalue()
+
+@pytest.mark.parametrize("image, limit", [(png(), 10), (b"not an image", 10**6), (png()[:40], 10**6)], ids=["too-long", "no-image", "cut-short"])
+def test_an_unusable_image_stops_the_pull(tmp_path, monkeypatch, image, limit):
+    monkeypatch.setattr("kinbase_design.figma_extra.MAX_UPLOAD_BYTES", limit)
+    api = answering(**{"/images/example?": b'{"images": {"1:2": "https://figma.com/drawn.png"}}', "drawn.png": image})
+    with pytest.raises(ValueError, match="Figma render"):
+        snapshot(tmp_path, "example", "42", api, nodes=["1:2"])
+    assert not list(tmp_path.iterdir())
+
+@pytest.mark.parametrize("limit", ["artifacts.bundle.ARTIFACT_MAX_BYTES", "figma.MAX_UPLOAD_BYTES"])
+def test_a_pull_that_is_too_large_as_a_whole_stores_nothing(tmp_path, monkeypatch, limit):
+    colors = {f"c{number}": {"name": f"color {number}", "resolvedType": "COLOR", "valuesByMode": {"light": {"r": 0, "g": 0, "b": 1}}} for number in range(40)}
+    api = answering(**{"/variables/local": json.dumps({"meta": {"variables": colors}}).encode()})
+    with monkeypatch.context() as patch:
+        patch.setattr("kinbase_design." + limit, 1500)  # The tokens of the file itself fit.
+        with pytest.raises(ValueError, match="exceeds"):
+            snapshot(tmp_path, "example", "42", api, variables=True)
+    assert not list(tmp_path.iterdir())
+    assert len(metadata(tmp_path, snapshot(tmp_path, "example", "42", api, variables=True)["artifact"])["details"]["children"]) == 2
 
 def test_render_rejects_unobserved_nodes_and_untrusted_hosts(tmp_path):
     from kinbase_design.figma_extra import download_png
