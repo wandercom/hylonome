@@ -1,11 +1,11 @@
 """Assign a level from facts, then check what was shown, where, and what it cost."""
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 import re
-import unicodedata
 from ..findings import Finding, location, pointer
 from ..storage import read_json
 from . import contract as contracts
+from .text import as_seen, displayed, says
 
 SCHEMA = 'kinbase-attention/1'
 KINDS = ('ask', 'replies_to', 'changes')
@@ -13,10 +13,6 @@ ASK_STATES = ('open', 'answered', 'withdrawn', 'replaced', 'expired')
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#-]*')
 NUMBERED = re.compile(r'(?m)^\s*\d+[.)]\s')
 STEP_STATES = ('done', 'doing', 'next')
-# Unicode's Default_Ignorable_Code_Point, which a screen leaves out, and the blank Braille pattern.
-BLANK = re.compile('[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f'
-                   '\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a'
-                   '\U000e0000-\U000e0fff]')
 ID_RULE = 'letters, digits and . _ : / # -, starting with a letter or digit'
 
 
@@ -28,23 +24,6 @@ def moment(value, name):
     if parsed.tzinfo is None:
         raise ValueError(f'{name} must carry a time zone')
     return parsed
-
-
-def as_seen(text):
-    """Text as a person tells it apart on a screen: no invisible characters, one space, no case."""
-    plain = BLANK.sub('', unicodedata.normalize('NFKC', text))
-    plain = ''.join(c for c in plain if c.isspace() or unicodedata.category(c) not in ('Cc', 'Cf'))
-    return ' '.join(plain.split()).casefold()
-
-
-def says(value):
-    """Whether this is text that a person would see something in."""
-    return isinstance(value, str) and bool(as_seen(value))
-
-
-def displayed(text):
-    """Text as a page sets it: any run of white space is one space."""
-    return ' '.join(text.split()) if isinstance(text, str) else text
 
 
 def is_id(value):
@@ -87,10 +66,10 @@ def read(path):
         if 'loss' in ask:
             moment(shaped(ask['loss'], dict, item['id'] + ' loss').get('by'), item['id'] + ' loss by')
     for work in shaped(feed['work'], list, 'work'):
-        if not isinstance(shaped(work, dict, 'Every work').get('title'), str):
+        if not says(shaped(work, dict, 'Every work').get('title')):
             raise ValueError('Every work needs text in title')
         for step in shaped(work.get('steps'), list, work['title'] + ' steps'):
-            if not isinstance(shaped(step, dict, work['title'] + ' step').get('text'), str):
+            if not says(shaped(step, dict, work['title'] + ' step').get('text')):
                 raise ValueError(f"{work['title']}: each step needs text")
             if step.get('owner') not in ('person', 'agent') or step.get('state') not in STEP_STATES:
                 raise ValueError(f"{work['title']}: each step needs an owner (person or agent) and a state")
@@ -109,10 +88,10 @@ def level_of(contract, item, at):
     if ask:
         if ask['state'] != 'open':
             return 'record'
-        by, window = loss_time(ask), timedelta(hours=contract['limits']['now_within_hours'])
+        by, window = loss_time(ask), contract['limits']['now_within_hours'] * 3600
         if by and by <= at:
             return 'record'  # What would be lost is already lost, so nothing here is worth an interruption.
-        return 'now' if by and says(ask['loss'].get('what')) and by <= at + window else 'can-wait'
+        return 'now' if by and says(ask['loss'].get('what')) and (by - at).total_seconds() <= window else 'can-wait'
     if item.get('replies_to'):
         return 'reply'
     return 'news' if says(item.get('changes')) else 'record'
@@ -235,25 +214,28 @@ def cost(contract, placed, again):
     for level, item in placed:
         ask = item.get('ask')
         result['hiccups'] += max(0, item.get('presses', 0) - 1)
-        pushed = [s for s in item.get('shown', []) if s.get('place') != contracts.home(contract, 'record')]
-        for index, shown in enumerate(pushed):
-            if not says(shown.get('place')):
-                result['unknown'] += 1  # It may have been the record, so nothing else can be counted.
-                continue
+        read_before = False
+        for shown in item.get('shown', []):
+            result['unknown'] += bool(unobserved(item, shown))
+            if not says(shown.get('place')) or shown['place'] == contracts.home(contract, 'record'):
+                continue  # Kept on the record, or perhaps so: nobody can say that the person was made to read it.
             result['read'] += 1
             result['words'] += len(shown.get('text', item['statement']).split())
             looks = shown.get('state', ask['state']) if ask else None
-            result['read_for_nothing'] += bool(index or ask and looks != ask['state'] or id(item) in again
+            result['read_for_nothing'] += bool(read_before or ask and looks != ask['state'] or id(item) in again
                                                or homes[level]['delivery'] == 'never')
             result['switches'] += bool(ask and shown['place'] != contracts.home(contract, 'now'))
             result['searches'] += looks == 'open' and shown.get('control') is False
-            result['unknown'] += bool(unobserved(item, shown))
+            read_before = True
     return result
 
 
 def assess(contract, feed, file='feed.json'):
     """Pure: the levels, the findings and the cost of one feed under one contract."""
-    findings = [{**finding} for finding in contracts.validate(contract)]
+    findings = contracts.validate(contract)
+    if any(finding['rule'] == 'contract-shape' for finding in findings):
+        return {'contract': contract.get('version'), 'accepted': False, 'needs_review': 0,
+                'counts': {}, 'cost': {}, 'items': [], 'findings': findings}
     limits, phrases = contract['limits'], contract['phrases']
 
     def add(rule, parts, expected, message, type='violation'):
@@ -326,7 +308,7 @@ def assess(contract, feed, file='feed.json'):
                 add('step-without-ask', ['work', index, 'steps', number], 'the id of an open ask',
                     'The work waits on a person who has nothing to press.')
     counts = {level['id']: sum(found == level['id'] for found, _ in placed) for level in contract['levels']}
-    if counts['now'] > max(1, int(limits['now_share_of_asks'] * len(open_asks))):
+    if counts['now'] > max(1, limits['now_share_of_asks'] * len(open_asks)):
         add('now-crowded', ['items'], f"at most {limits['now_share_of_asks']:.0%} of open asks at Now, or one",
             'When most asks carry the top mark, the mark says nothing. Recheck each named loss.', 'needs-review')
     return {'contract': contract['version'],

@@ -25,10 +25,10 @@ def open_asks(contract, feed):
     return {item['id']: item for _, item in ordered(contract, feed) if item.get('ask') and item['ask']['state'] == 'open'}
 
 
-def where(asks, id):
-    """Name an ask without repeating it: by its work, and by its number when the work has several."""
-    beside = [other for other, item in asks.items() if item['work'] == asks[id]['work']]
-    return asks[id]['work'] + (f' ({beside.index(id) + 1} of {len(beside)})' if len(beside) > 1 else '')
+def named(asks):
+    """What to call each ask in plain text, which has no links: its work, then its number in the list when there are several."""
+    return {id: item['work'] + (f' ({number} of {len(asks)})' if len(asks) > 1 else '')
+            for number, (id, item) in enumerate(asks.items(), 1)}
 
 
 def answer_text(answer):
@@ -45,7 +45,7 @@ def plain_text(contract, feed):
     """The whole design with only emoji, words and order."""
     markers, lines = {level['id']: level['marker'] for level in contract['levels']}, []
     asks, record = open_asks(contract, feed), contracts.home(contract, 'record')
-    needs = contract['places'][contracts.home(contract, 'now')]['title']
+    names, needs = named(asks), contract['places'][contracts.home(contract, 'now')]['title']
     for name, place, items in groups(contract, feed):
         lines += [place['title'].upper(), '']
         if not items and place['empty']:
@@ -53,7 +53,7 @@ def plain_text(contract, feed):
         for level, item in items:
             marker, ask = markers[level], item.get('ask')
             mark = f"{marker['plain']} {marker['word']} · " if marker else ''
-            lines.append(f"{mark}{item['work']}: {ask['outcome'] if ask and ask['state'] != 'open' else item['statement']}")
+            lines.append(f"{mark}{names.get(item['id'], item['work'])}: {ask['outcome'] if ask and ask['state'] != 'open' else item['statement']}")
             if ask and ask['state'] == 'open':
                 if ask.get('loss'):
                     lines.append(f"   If it waits: {ask['loss']['what']} ({ask['loss']['by']})")
@@ -66,7 +66,7 @@ def plain_text(contract, feed):
                     done = '✓ ' if step['state'] == 'done' else ''
                     lines.append(f"   {contract['steps'][step['owner']]['plain']} {done}{step['text']}")
                     if step.get('ask') in asks:
-                        lines.append(f"     Answer in {needs}, under {where(asks, step['ask'])}")
+                        lines.append(f"     Answer in {needs}, under {names[step['ask']]}")
                 lines.append('')
     return '\n'.join(lines).rstrip() + '\n'
 

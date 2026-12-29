@@ -279,6 +279,20 @@ def test_cost_counts_a_repeated_decision_and_a_closed_ask_sent_to_the_conversati
     assert (closed['read_for_nothing'], closed['searches']) == (1, 0)
 
 
+def test_cost_numbers_only_the_reads_it_is_sure_of(contract):
+    nowhere, seen = {'text': 'x'}, appearance('conversation', '🟦', 'News', text='x')
+    for shown, wasted in (([nowhere, seen], 0), ([seen, nowhere], 0), ([seen, seen], 1), ([seen, nowhere, seen], 1)):
+        counted = assess(contract, item(changes='x', shown=shown))['cost']
+        assert (counted['read'], counted['read_for_nothing'], counted['unknown']) == (shown.count(seen), wasted, shown.count(nowhere))
+
+
+def test_a_closed_ask_on_the_record_with_nothing_observed_is_unknown_and_not_read(contract):
+    blank = appearance('record', None, None, state='answered', control=False, text=' ')
+    report = assess(contract, item(ask=ask('answered', outcome='Sent.'), shown=[blank]))
+    assert rules(report) == {'unobserved'}
+    assert (report['cost']['unknown'], report['cost']['read']) == (1, 0)
+
+
 def test_an_appearance_with_no_place_is_counted_as_unknown_and_nothing_else(contract):
     nowhere = {**appearance(control=False), 'place': None}
     counted = assess(contract, item(ask=ask(), shown=[nowhere]))['cost']
@@ -294,6 +308,7 @@ def test_shipped_contract_passes_its_own_checks(contract):
     (lambda c: (c['levels'][0]['marker'].update(light='#b3261e'), c['levels'][1]['marker'].update(light='#8a5a00')), 'marker-color-difference'),
     (lambda c: c['levels'][2]['marker'].update(light='#9cc2ff'), 'marker-contrast'),
     (lambda c: c['levels'][1]['marker'].update(shape='circle'), 'marker-distinct'),
+    (lambda c: c['levels'][1]['marker'].update(word='now '), 'marker-distinct'),
     (lambda c: c['levels'][3].update(marker={'plain': '🟩', 'shape': 'bar', 'word': 'Fyi', 'light': '#1b6e3c', 'dark': '#7ddc9a'}), 'marked-levels'),
     (lambda c: c['places']['conversation'].update(controls=True), 'one-asking-place'),
     (lambda c: c['places']['asks'].update(live=False), 'one-asking-place'),
@@ -307,6 +322,57 @@ def test_shipped_contract_passes_its_own_checks(contract):
 def test_a_contract_that_blurs_the_levels_is_rejected(contract, change, rule):
     change(contract)
     assert rule in {finding['rule'] for finding in attention.validate(contract)}
+
+
+def still_valid(parents, last, wrong):
+    """The few parts that may hold, or may lose, what the sweep below puts there."""
+    return (last == 'schema'  # Checked when the file is loaded.
+            or wrong is None and (last == 'marker' or last == 'options' and parents[-1] != 'choose')
+            or wrong == 7 and (parents == ['limits'] or parents[-1:] == ['options'] and last == 1)
+            or wrong == ' ' and (last == 'empty' or last == 'word' and parents[0] == 'steps')
+            or wrong == ['now'] and parents == ['phrases']
+            or wrong == 'absent' and (last == 'fill' or parents[:1] == ['phrases'] and len(parents) == 2))
+
+
+@pytest.mark.parametrize('wrong', [['now'], {'is': 'now'}, None, 7, ' ', 'absent'])
+def test_a_contract_with_a_wrong_or_missing_part_is_refused_at_that_part(contract, wrong):
+    for *parents, last in members(contract):
+        if still_valid(parents, last, wrong):
+            continue
+        spoiled = deepcopy(contract)
+        target = spoiled
+        for key in parents:
+            target = target[key]
+        if wrong == 'absent':
+            del target[last]
+        else:
+            target[last] = wrong
+        report = attention.assess(spoiled, {'at': AT, 'items': [item(ask=ask())], 'work': []})
+        at, found = '/' + '/'.join(map(str, (*parents, last))), {finding['pointer'] for finding in report['findings']}
+        if wrong == 'absent' and parents == ['places']:
+            at = '/levels'  # The levels that lost their place say so.
+        assert not report['accepted'] and any(
+            pointer == at or pointer.startswith(at + '/') or at.startswith(pointer + '/') for pointer in found), (at, report['findings'])
+
+
+@pytest.mark.parametrize('limit', [0, -1, True, float('nan'), float('inf'), 10**400])
+def test_a_limit_that_cannot_be_counted_against_is_refused(contract, limit):
+    for name in contract['limits']:
+        spoiled = {**contract, 'limits': {**contract['limits'], name: limit}}
+        assert [finding['pointer'] for finding in attention.validate(spoiled)] == ['/limits/' + name]
+
+
+def test_a_contract_without_a_level_is_reported_as_json(contract, tmp_path):
+    contract['levels'].pop()
+    folder = tmp_path/'attention'/'v1'
+    folder.mkdir(parents=True)
+    (folder/'attention.json').write_text(json.dumps(contract), encoding='utf-8')
+    for action in (['contract'], ['check', '--feed', 'examples/attention/feed.json'],
+                   ['render', '--feed', 'examples/attention/feed.json', '--out', tmp_path/'out']):
+        result = run(*action, '--library', tmp_path)
+        assert result.returncode == 1, result.stderr
+        assert {finding['rule'] for finding in json.loads(result.stdout)['findings']} == {'contract-shape'}
+    assert not (tmp_path/'out'/'index.html').exists()
 
 
 class Page(HTMLParser):
@@ -370,12 +436,13 @@ def test_the_page_and_the_text_say_why_words_are_needed_and_lead_a_due_step_to_i
     assert 'id="why-note#1"' in markup and 'aria-describedby="why-note#1"' in markup
 
 
-def test_a_step_names_one_ask_when_its_work_has_several(contract):
-    asks = [item(id, statement=f'Decide {id}.', ask=ask(), at=f'2027-03-01T0{hour}:00:00-06:00') for id, hour in (('b', 9), ('a', 8))]
-    for id, number in (('a', 1), ('b', 2)):
+def test_a_step_and_its_ask_share_a_name_that_no_other_ask_has(contract):
+    asks = [item(id, work=work, statement=f'Decide {id}.', ask=ask(), at=f'2027-03-01T0{hour}:00:00-06:00')
+            for id, work, hour in (('c', 'Invoice (1 of 3)', 9), ('b', 'Invoice', 8), ('a', 'Invoice', 7))]
+    for id, name in (('a', 'Invoice (1 of 3)'), ('b', 'Invoice (2 of 3)'), ('c', 'Invoice (1 of 3) (3 of 3)')):
         work = [{'title': 'Bill', 'steps': [{'text': 'Decide', 'owner': 'person', 'state': 'doing', 'ask': id}]}]
-        text = attention.plain_text(contract, {'at': AT, 'items': asks, 'work': work})
-        assert f'under Invoice ({number} of 2)' in text and text.index('Decide a.') < text.index('Decide b.')
+        lines = attention.plain_text(contract, {'at': AT, 'items': asks, 'work': work}).splitlines()
+        assert f'🔶 Can wait · {name}: Decide {id}.' in lines and f'     Answer in Needs you, under {name}' in lines
 
 
 def test_a_record_place_with_another_name_is_still_the_record(contract):
