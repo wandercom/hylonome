@@ -49,7 +49,8 @@ and a new ask is opened only if something can still be saved. Until then `loss-e
   agent's steps, and while it is due it links to an open ask.
 
 One decision has one ask. Every ask carries a `decision`, the id of the thing being decided this time,
-and every sender that may ask for it uses the same id. Two asks with one decision are rejected
+and every sender that may ask for it uses the same id: letters, digits and `. _ : / # -`, with no spaces.
+Capitals don't make it a different one. Two asks with one decision are rejected
 (`one-decision`), whatever their own ids and wording, and only one is delivered: the answered one
 stands, then the most urgent, then the oldest.
 
@@ -81,6 +82,7 @@ what each one becomes:
 | Radio buttons with a confirm button | `answer-form` | A button for each choice |
 | A text field for a known answer | `answer-form` | A button for each choice |
 | A statement here and its button elsewhere | `control-with-statement` | Both, together, in Needs you |
+| A button left on an ask that is closed, or on anything that isn't an ask | `control-without-ask` | The outcome, with nothing to press |
 | In the conversation, or in both places | `place`, `one-appearance` | Once, in Needs you |
 | The same decision from two senders, in different words | `one-decision` | One ask |
 | Two buttons that read the same | `answer-label` | Labels that differ by more than spaces or capitals |
@@ -112,6 +114,8 @@ python -m kinbase_design attention render --feed examples/attention/feed.json --
 A feed (`kinbase-attention/1`) lists items with facts (`ask`, `replies_to` or `changes`) and,
 optionally, where each one was `shown`. `check` returns each item's level, place and delivery, the
 cost, and findings in the usual shape. `render` draws an accepted feed as a page and as plain text.
+It first removes the page, text and report that an earlier run left in `--out`. A rejected feed leaves
+only its report, so an old page never goes on showing an ask as current.
 A product can adopt the contract without the renderer: the server that stores asks computes the
 level and refuses a malformed one.
 

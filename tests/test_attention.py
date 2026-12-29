@@ -100,8 +100,24 @@ def test_an_answered_decision_is_not_asked_again_but_a_closed_ask_can_be_replace
     assert assess(contract, again, item(ask=ask('replaced', decision='invoice-7', outcome='Asked again as b.')))['accepted']
 
 
+def test_a_decision_id_in_other_capitals_is_the_same_decision(contract):
+    assert rules(assess(contract, item(ask=ask(decision='INV-7')), item('b', ask=ask(decision='inv-7')))) == {'one-decision'}
+
+
+@pytest.mark.parametrize('facts, expected', [
+    ({'ask': ask('replaced', outcome='Asked again.')}, {'control-without-ask'}),
+    ({'ask': ask('answered', outcome='Sent.')}, {'control-without-ask'}),
+    ({}, {'control-without-ask'}),
+])
+def test_only_an_open_ask_has_a_control(contract, facts, expected):
+    state = facts.get('ask', {}).get('state')
+    seen = appearance('record', None, None, state=state)
+    assert rules(assess(contract, item(**facts, shown=[seen]))) == expected
+    assert rules(assess(contract, item(**facts, shown=[{**seen, 'control': False}]))) == set()
+
+
 def test_an_ask_without_a_decision_id_cannot_be_told_from_a_repeat(contract):
-    for decision in (None, ' ', ['invoice-7']):
+    for decision in (None, ' ', ['invoice-7'], 'invoice-7 ', ' invoice-7', 'invoice\u200b-7', 'invoice-7\n'):
         assert rules(assess(contract, item(ask=ask(decision=decision)))) == {'decision'}
 
 
@@ -146,9 +162,9 @@ def test_what_nobody_observed_is_unknown_and_does_not_pass(contract, member):
      {'place', 'marker', 'one-appearance', 'answer-in-text'}),
     # A chat line still announces an ask that was answered in the list.
     ({'ask': ask('answered', outcome='Sent.')}, [appearance('conversation', '🔴', 'Now', state='open')],
-     {'place', 'marker', 'stale'}),
+     {'place', 'marker', 'stale', 'control-without-ask'}),
     # A list called Important, in which every running task carries the mark.
-    ({}, [appearance('record', '🔴', 'Now')], {'marker'}),
+    ({}, [appearance('record', '🔴', 'Now', control=False)], {'marker'}),
 ])
 def test_what_was_shown_is_compared_with_the_one_look_and_place(contract, facts, shown, expected):
     assert rules(assess(contract, item(**facts, shown=shown))) == expected
@@ -341,7 +357,27 @@ def test_a_rejected_feed_is_reported_and_not_drawn(tmp_path):
     for command in (('check',), ('render', '--out', tmp_path/'out')):
         result = run(*command, '--feed', path)
         assert result.returncode == 1 and json.loads(result.stdout)['accepted'] is False
-    assert not (tmp_path/'out').exists()
+    assert [path.name for path in (tmp_path/'out').iterdir()] == ['report.json']
+
+
+@pytest.mark.parametrize('change, code', [
+    (lambda feed: feed.update(at='2027-03-03T09:00:00-06:00'), 1),  # The venue is gone.
+    (lambda feed: feed.update(schema='other/1'), 2),
+])
+def test_a_page_that_is_no_longer_current_does_not_stay_behind(tmp_path, change, code):
+    feed = json.loads((ROOT/'examples/attention/feed.json').read_text(encoding='utf-8'))
+    path, out = tmp_path/'feed.json', tmp_path/'out'
+    path.write_text(json.dumps(feed), encoding='utf-8')
+    assert run('render', '--feed', path, '--out', out).returncode == 0
+    (out/'notes.md').write_text('mine', encoding='utf-8')
+    assert json.loads((out/'report.json').read_text(encoding='utf-8'))['built'] is True
+    change(feed)
+    path.write_text(json.dumps(feed), encoding='utf-8')
+    assert run('render', '--feed', path, '--out', out).returncode == code
+    assert {file.name for file in out.iterdir()} == ({'notes.md', 'report.json'} if code == 1 else {'notes.md'})
+    if code == 1:
+        kept = json.loads((out/'report.json').read_text(encoding='utf-8'))
+        assert (kept['accepted'], kept['built']) == (False, False)
 
 
 @pytest.mark.parametrize('change', [
@@ -354,6 +390,8 @@ def test_a_rejected_feed_is_reported_and_not_drawn(tmp_path):
     lambda feed: feed['items'][0].update(shown=[{'place': 'asks', 'text': 7}]),
     lambda feed: feed['items'][0]['ask'].update(loss={'what': 'the date'}),
     lambda feed: feed.update(items={}),
+    lambda feed: feed['items'][0].update(id='venue '),
+    lambda feed: feed['items'][5].update(replies_to=' how-many-people'),
 ])
 def test_a_malformed_feed_is_a_usage_error(tmp_path, change):
     feed = json.loads((ROOT/'examples/attention/feed.json').read_text(encoding='utf-8'))

@@ -10,8 +10,10 @@ from . import contract as contracts
 SCHEMA = 'kinbase-attention/1'
 KINDS = ('ask', 'replies_to', 'changes')
 ASK_STATES = ('open', 'answered', 'withdrawn', 'replaced', 'expired')
+ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#-]*')
 NUMBERED = re.compile(r'(?m)^\s*\d+[.)]\s')
 STEP_STATES = ('done', 'doing', 'next')
+ID_RULE = 'letters, digits and . _ : / # -, starting with a letter or digit'
 
 
 def moment(value, name):
@@ -31,6 +33,10 @@ def as_seen(text):
     return ' '.join(plain.split()).casefold()
 
 
+def is_id(value):
+    return isinstance(value, str) and ID.fullmatch(value) is not None
+
+
 def shaped(value, kind, name):
     if not isinstance(value, kind):
         raise ValueError(f"{name} must be {'an object' if kind is dict else 'a list'}")
@@ -48,12 +54,15 @@ def read(path):
         for member in ('id', 'work', 'statement'):
             if not isinstance(item.get(member), str) or not as_seen(item[member]):
                 raise ValueError(f'Every item needs text in {member}')
+        for member in ('id', 'replies_to'):
+            if member in item and not is_id(item[member]):
+                raise ValueError(f"{item['id']} {member} must be an id: {ID_RULE}")
         moment(item.get('at'), item['id'] + ' at')
         for shown in shaped(item.get('shown', []), list, item['id'] + ' shown'):
             if not isinstance(shaped(shown, dict, item['id'] + ' shown entry').get('text', ''), str):
                 raise ValueError(item['id'] + ' shown text must be text')
-        if not isinstance(item.get('replies_to', ''), str) or type(item.get('presses', 0)) is not int:
-            raise ValueError(item['id'] + ' needs text in replies_to and a whole number in presses')
+        if type(item.get('presses', 0)) is not int:
+            raise ValueError(item['id'] + ' needs a whole number in presses')
         if 'ask' not in item:
             continue
         ask = shaped(item['ask'], dict, item['id'] + ' ask')
@@ -119,8 +128,8 @@ def repeated(placed):
     standing, again = {}, {}
     for item in sorted(asks, key=lambda item: item['ask']['state'] != 'answered'):
         decision = item['ask'].get('decision')
-        if isinstance(decision, str) and standing.setdefault(decision, item) is not item:
-            again[id(item)] = standing[decision]['id']
+        if is_id(decision) and standing.setdefault(decision.casefold(), item) is not item:
+            again[id(item)] = standing[decision.casefold()]['id']
     return again
 
 
@@ -166,7 +175,7 @@ def unobserved(item, shown):
     if not item.get('ask'):
         return []
     known = {'text': 'text' in shown, 'state': shown.get('state') in ASK_STATES,
-             'control': item['ask']['state'] != 'open' or isinstance(shown.get('control'), bool)}
+             'control': isinstance(shown.get('control'), bool)}
     return [member for member, ok in known.items() if not ok]
 
 
@@ -192,6 +201,9 @@ def shown_findings(contract, level, item, at, add):
         if state == 'open' and shown.get('control') is False:
             add('control-with-statement', [*where, 'control'], 'the answer beside the statement',
                 'The person has to search for what to press.')
+        if state != 'open' and shown.get('control') is True:
+            add('control-without-ask', [*where, 'control'], 'no control',
+                'Only an open ask can be answered. A button anywhere else offers a second way, or one that does nothing.')
     if len(appearances) > 1:
         add('one-appearance', [*at, 'shown'], 'one appearance', 'Each copy is read again, and only one can be current.')
 
@@ -262,9 +274,10 @@ def assess(contract, feed, file='feed.json'):
                     'An ask is not buried in a longer text, and it has no second way to answer it.')
         ask = item.get('ask')
         if ask:
-            if not isinstance(ask.get('decision'), str) or not as_seen(ask['decision']):
-                add('decision', [*at, 'ask', 'decision'], 'the id of the decision itself, shared by everyone who may ask for it',
-                    'Two senders can ask for one decision under different item ids and in different words.', 'missing')
+            if not is_id(ask.get('decision')):
+                add('decision', [*at, 'ask', 'decision'], 'the id of the decision itself, in ' + ID_RULE,
+                    'Everyone who may ask for it uses this one id, so a stray space would make it two decisions.',
+                    'violation' if ask.get('decision') else 'missing')
             if id(item) in again:
                 add('one-decision', [*at, 'ask', 'decision'], f'no other record beside {again[id(item)]}',
                     'The same decision reaches the person again. Close this one as replaced or withdrawn.')

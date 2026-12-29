@@ -5,6 +5,7 @@ from jinja2 import Environment
 from . import contract as contracts
 from .feed import assess, ordered, read
 
+FILES = ('index.html', 'feed.txt', 'report.json')
 SHAPES = {'circle': '<circle cx="8" cy="8" r="7"/>', 'diamond': '<path d="M8 0l8 8-8 8-8-8z"/>',
           'square': '<path d="M1 1h14v14H1z"/>'}
 
@@ -122,13 +123,20 @@ def page(contract, feed):
 
 
 def render(library, path, out, version='v1'):
-    """Write index.html, feed.txt and report.json. A rejected feed is reported and not drawn."""
+    """Write index.html, feed.txt and report.json. A rejected feed leaves only its report.
+
+    The last run's files go first. Whatever stops this one, no page is left that shows an ask as current.
+    """
+    out = Path(out)
+    for name in FILES:
+        (out/name).unlink(missing_ok=True)
     contract, feed = contracts.load(library, version), read(path)
-    report, out = assess(contract, feed, Path(path).name), Path(out)
-    if not report['accepted']:
-        return {**report, 'built': False}
+    report = assess(contract, feed, Path(path).name)
+    built = report['accepted']
+    report = {**report, 'built': built, 'files': list(FILES if built else FILES[-1:])}
     out.mkdir(parents=True, exist_ok=True)
-    (out/'index.html').write_text(page(contract, feed), encoding='utf-8')
-    (out/'feed.txt').write_text(plain_text(contract, feed), encoding='utf-8')
+    if built:
+        (out/'index.html').write_text(page(contract, feed), encoding='utf-8')
+        (out/'feed.txt').write_text(plain_text(contract, feed), encoding='utf-8')
     (out/'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    return {**report, 'built': True, 'files': ['index.html', 'feed.txt', 'report.json']}
+    return report
