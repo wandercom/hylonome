@@ -9,7 +9,12 @@ from urllib.parse import urlsplit
 import pytest
 
 from tests.support import FIXTURES
-from tests.test_versions_assets import make_font
+
+
+class FixtureServer(ThreadingHTTPServer):
+    # The page has 48 subresources, fetched up to 16 at a time.
+    # Leave room for the independent test's burst of 60 connections.
+    request_queue_size = 128
 
 
 @pytest.fixture
@@ -25,6 +30,8 @@ def ingest_config(library):
 
 @pytest.fixture
 def fixture_site(tmp_path):
+    from tests.test_versions_assets import make_font
+
     root = tmp_path / "source-sites"
     shutil.copytree(FIXTURES / "sites", root)
     large = root / "large" / "index.html"
@@ -104,7 +111,7 @@ def fixture_site(tmp_path):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = FixtureServer(("127.0.0.1", 0), Handler)
     state.url = f"http://127.0.0.1:{server.server_port}"
     worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     worker.start()
