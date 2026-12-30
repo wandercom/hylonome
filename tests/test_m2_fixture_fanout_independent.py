@@ -3,9 +3,21 @@
 from contextlib import ExitStack
 import errno
 from http.client import HTTPResponse
+from http.server import ThreadingHTTPServer
 import select
 import socket
 from urllib.parse import urlsplit
+
+from tests import m2_fixtures
+
+
+def test_fixture_server_accepts_a_full_burst_in_its_backlog():
+    # Successful responses alone can hide a full queue when the OS delays connections.
+    assert m2_fixtures.FixtureServer.request_queue_size >= 60
+
+
+def test_fixture_server_keeps_threaded_request_handling():
+    assert issubclass(m2_fixtures.FixtureServer, ThreadingHTTPServer)
 
 
 def test_fixture_site_answers_sixty_simultaneous_connections(fixture_site):
