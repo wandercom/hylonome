@@ -104,7 +104,11 @@ def fixture_site(tmp_path):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class FixtureServer(ThreadingHTTPServer):
+        # Leave room for all 48 fan-out connections while the server accepts them.
+        request_queue_size = 128
+
+    server = FixtureServer(("127.0.0.1", 0), Handler)
     state.url = f"http://127.0.0.1:{server.server_port}"
     worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     worker.start()
