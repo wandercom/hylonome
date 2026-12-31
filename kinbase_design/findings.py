@@ -28,6 +28,18 @@ def pointer(*parts):
     return "".join("/" + str(p).replace("~", "~0").replace("/", "~1") for p in parts)
 
 
+def array_index(value, key):
+    """Return an existing RFC 6901 array index, or None for a noncanonical or missing step."""
+    if not isinstance(value, list):
+        return None
+    size = len(value)
+    # Bound integer conversion even for pointers with thousands of digits.
+    if len(key) > len(str(size)) or not key.isdecimal():
+        return None
+    index = int(key)
+    return index if str(index) == key and index < size else None
+
+
 def location(document, requested_pointer):
     """Return the existing value addressed by a pointer, or its nearest ancestor.
 
@@ -40,8 +52,8 @@ def location(document, requested_pointer):
         key = encoded.replace('~1', '/').replace('~0', '~')
         if isinstance(value, dict) and key in value:
             value = value[key]
-        elif isinstance(value, list) and key.isdecimal() and int(key) < len(value):
-            value = value[int(key)]
+        elif (index := array_index(value, key)) is not None:
+            value = value[index]
         else:
             break
         walked.append(key)
