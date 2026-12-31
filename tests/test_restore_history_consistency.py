@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import random
 import shutil
+import subprocess
 
 import pytest
 
 from kinbase_design.language.revisions import history, restore, revise
+from tests.support import FIXTURES
 from tests.test_attention import contents
 from tests.test_versions_assets import expected_hash
 
@@ -36,6 +38,13 @@ def assert_history(library, versions):
 
 
 @pytest.fixture
+def vocabulary(library):
+    # Keep the shared language fixture's pinned CLI input without imposing a deadline on restore setup.
+    version = json.loads((FIXTURES / "language.json").read_text())["vocabulary"]
+    return library.json("vocabulary", "--vocabulary", version, timeout=None)
+
+
+@pytest.fixture
 def tidal_versions(library, language):
     assert language["style"]["color"]["ink"]["$value"] == "#123456"
     versions = [expected_hash(language)]
@@ -48,6 +57,35 @@ def tidal_versions(library, language):
         snapshot = library.path().parent / "versions" / f"{version}.json"
         assert expected_hash(json.loads(snapshot.read_text())) == version
     return versions
+
+
+@pytest.mark.parametrize("delayed", [False, True], ids=["normal", "delayed"])
+def test_tidal_setup_without_vocabulary_deadline(library, request, monkeypatch, delayed):
+    run = subprocess.run
+
+    def run_command(command, **kwargs):
+        # Model a vocabulary command outlasting its deadline without sleeping.
+        if delayed and "vocabulary" in command and kwargs.get("timeout") is not None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_command)
+    versions = request.getfixturevalue("tidal_versions")
+    snapshots = library.path().parent / "versions"
+    documents = [json.loads((snapshots / f"{version}.json").read_text()) for version in versions]
+    assert [doc["style"]["color"]["ink"]["$value"] for doc in documents] == ["#123456", "#234567", "#345678"]
+    assert all(doc["vocabulary"] == "v1" for doc in documents)
+
+
+def test_tidal_setup_ignores_unrelated_project_config(library, request, monkeypatch):
+    (library.project / "kinbase-design.toml").write_text("unfinished = [")
+    monkeypatch.chdir(library.project)
+    language = request.getfixturevalue("language")
+    assert language["vocabulary"] == "v1"
+    assert library.read() == language
+    a, b, c = request.getfixturevalue("tidal_versions")
+    assert restore(library.library, "tidal", a, expected_version=c)["version"] == a
+    assert_history(library, [a, b, c, a])
 
 
 @contextmanager
