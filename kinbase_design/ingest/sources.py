@@ -19,16 +19,37 @@ def image_colors(data):
         return ['#'+''.join(f'{c:02x}' for c in rgb) for count,rgb in sorted(samples,reverse=True)]
 
 
+def capture_notes(details,artifact):
+    """Keep advisory text even when the saved locations are incomplete."""
+    notes=details.get('notes')
+    if not isinstance(notes,list):return
+    for note in notes:
+        if not isinstance(note,dict):continue
+        message=note.get('message')
+        if not isinstance(message,str) or not message.strip():continue
+        # group_problems merges locations, and the draft retains only the message.
+        # Include capture and page names before grouping so only their widths combine.
+        item={'message':f'{message} ({artifact})','url':note.get('url',''),'artifact':artifact}
+        for key,kind in [('page',str),('width',int)]:
+            values=note.get(key+'s')
+            if isinstance(values,list):item[key+'s']=[v for v in values if type(v) is kind]
+            if type(note.get(key)) is kind:item.setdefault(key+'s',[]).append(note[key])
+        pages=', '.join(dict.fromkeys(page for page in item.get('pages',[]) if page.strip()))
+        if pages:item['message']+=f' on {pages}'
+        yield item
+
+
 def collect(workspace, artifact_ids):
     result={'views':[],'tokens':[],'colors':[],'assets':[],'references':[],'problems':[],'briefs':[],
             'source_facts':{'font_families':[],'type_scale':[],'spacing':[],'radii':[],'breakpoints':[]}}
-    seen=set()
+    seen=set();notes=[]
     def visit(artifact,source_artifact=None,source_location=''):
         if artifact in seen:return
         seen.add(artifact);meta=metadata(workspace,artifact);kind=meta.get('kind','asset')
         source_artifact=source_artifact or artifact
         if kind=='capture':
             details=meta['details'];result['assets'].extend(details.get('assets',[]));result['problems'].extend(details.get('problems',[]))
+            notes.extend(capture_notes(details,artifact))
             for page in details['pages']:
                 for view in page['views']:
                     data=parse_json(read_member(workspace,artifact,view['data']))
@@ -74,4 +95,8 @@ def collect(workspace, artifact_ids):
                 result['assets'].append({'artifact':artifact,'kind':'font' if suffix in {'.woff','.woff2','.ttf','.otf'} else 'image','filename':filename})
     for artifact in artifact_ids:visit(artifact)
     result['problems']=group_problems(result['problems'])
+    for note in group_problems(notes):
+        widths=', '.join(f'{width}px' for width in note['widths'])
+        if widths:note['message']+=f' at {widths}'
+        result['problems'].append(note)
     return result
