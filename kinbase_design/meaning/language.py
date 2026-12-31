@@ -158,6 +158,7 @@ def apply(library, workspace, corpus, draft_id):
             provenance[path] = deepcopy(before['provenance'])
     mappings = effective(workspace, vocabulary, corpus)
     placed, missing, ties = placements(mappings, Tokens(working['style']), vocabulary)
+    baseline_size = len(held['baseline'])
     applied = []
     for path, item in placed.items():
         if (record_at(provenance, path) or {}).get('kind') == 'source':
@@ -172,6 +173,10 @@ def apply(library, workspace, corpus, draft_id):
         if not result['accepted']:
             raise ValueError('The draft does not satisfy language validation: ' + '; '.join(
                 f['rule'] + ' ' + f['pointer'] + ' ' + f['message'] for f in result['findings'] if f['type'] in {'violation', 'missing'}))
+    # Persist newly covered treatments before either file can lose its original value.
+    # Keep the previous placement notes until both writes have succeeded.
+    if len(held['baseline']) > baseline_size:
+        write_document(inside(root, 'state.json'), state)
     write_draft(workspace, draft_id, working)
     write_document(inside(root, 'provenance.json'), complete(working, provenance, []))
     counts = {status: sum(item['standing'] == status for item in applied) for status in STANDING[:3]}
