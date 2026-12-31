@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from kinbase_design.artifacts.capture_output import publish_capture
-from kinbase_design.export import screenshots
+from kinbase_design.export import handoff, screenshots
 from tests.m2_support import confined, read_json
 from tests.m4_support import inventory_document
 from tests.test_inventory_background_bindings import init_repository, library
@@ -58,6 +58,8 @@ def apply_capture(library, language, tmp_path, monkeypatch):
     init_repository(site)
     (site / "kinbase-design.inventory.json").write_text(json.dumps(inventory_document()))
     monkeypatch.chdir(library.project)
+    # Run the real repository checks without a deadline in this fixture.
+    monkeypatch.setattr(handoff, "APPLY_GIT_TIMEOUT_SECONDS", None)
 
     def run(views_by_url, *, adapter="generic", problems=(), code=2, injected=True, missing_image=None):
         # Replay only the browser boundary. Apply reads the real immutable bundle.
@@ -73,6 +75,8 @@ def apply_capture(library, language, tmp_path, monkeypatch):
         result = command(library, "apply", language["id"], "--site", site, "--adapter", adapter, *pages, code=code)
         if code:
             assert not list((library.workspace / "handoffs").glob("*"))
+        if missing_image:
+            assert view[member] in result["error"]
         return result
 
     return run
@@ -102,6 +106,22 @@ def test_apply_setup_without_vocabulary_deadline(request, monkeypatch, delayed):
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "run", run_command)
         apply_capture = request.getfixturevalue("apply_capture")
+    result = apply_capture({MAP: (320, 1280)})
+    assert_missing(result["error"], (MAP, 768))
+
+
+@pytest.mark.parametrize("delay", [29, 31])
+def test_apply_capture_fixture_without_git_deadline(apply_capture, monkeypatch, delay):
+    run = subprocess.run
+
+    def run_command(command, **kwargs):
+        # Model a suspended rev-parse without waiting on the clock.
+        timeout = kwargs.get("timeout")
+        if command[0] == "git" and "rev-parse" in command and timeout is not None and delay > timeout:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_command)
     result = apply_capture({MAP: (320, 1280)})
     assert_missing(result["error"], (MAP, 768))
 
@@ -139,9 +159,21 @@ def test_apply_reports_all_widths_when_a_requested_page_has_no_views(apply_captu
     assert_missing(result["error"], (WEST, 320), (WEST, 768), (WEST, 1280))
 
 
+def test_apply_lists_failed_discovered_width_only_in_warnings(apply_capture):
+    # A media query can add 640 before the injected preview fails at every width.
+    problems = [{"page": "page-1", "width": width, "message": "Injected preview failed"}
+                for width in (*DEFAULT_WIDTHS, 640)]
+    result = apply_capture({TRAIL: ()}, problems=problems)
+    missing, _, warnings = result["error"].partition("\n")
+    assert_missing(missing, (TRAIL, 320), (TRAIL, 768), (TRAIL, 1280))
+    assert "640" not in missing
+    assert "640" in warnings
+
+
 def test_ordinary_capture_without_injected_previews_cannot_be_handed_off(apply_capture):
     result = apply_capture({MAP: DEFAULT_WIDTHS}, injected=False)
     assert result["error"]
+    assert_missing(result["error"], (MAP, 320), (MAP, 768), (MAP, 1280))
 
 
 @pytest.mark.parametrize("member", ["screenshot", "injected"])
