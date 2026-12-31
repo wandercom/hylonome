@@ -1,6 +1,7 @@
 """Section mappings preserve source pointers and validate each image in context."""
 import json
 import random
+import subprocess
 
 import pytest
 
@@ -15,7 +16,8 @@ def remap(library, tmp_path, sections, rules):
     save_content(map_file, mapping)
     save_content(sections_file, sections)
     out = tmp_path / "mapped.json"
-    report = library.json("map-sections", "--mapping", map_file, "--sections", sections_file, "--out", out)
+    report = library.json("map-sections", "--mapping", map_file, "--sections", sections_file,
+                          "--out", out, timeout=None)
     content = json.loads(out.read_text())
     records = sections["sections"] if isinstance(sections, dict) else sections
     assert report["blocks"] == len(content["blocks"]) == len(records)
@@ -26,6 +28,35 @@ def assert_unmapped(report, pointers):
     # Sorting keeps duplicates visible without requiring a reporting order.
     assert sorted(item["pointer"] for item in report["unmapped"]) == sorted(pointers)
     assert all(item["reason"] == "field not mapped" for item in report["unmapped"])
+
+
+def test_remap_runs_map_sections_without_a_timeout(content_library, tmp_path, monkeypatch):
+    run = subprocess.run
+    timeouts = []
+
+    def record_timeout(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return run(*args, **kwargs)
+
+    # Observe the real CLI invocation without timing it or delaying the process.
+    monkeypatch.setattr(subprocess, "run", record_timeout)
+    sections = [{"type": "banner", "*": "Fern", "note": "Damp"}]
+    rules = [{"match": {"type": "banner"}, "block": "hero", "fields": {"title": "/*"}}]
+    content, report = remap(content_library, tmp_path, sections, rules)
+    assert content["blocks"] == [{"type": "hero", "title": "Fern"}]
+    assert report["findings"] == []
+    assert_unmapped(report, ["/0/note"])
+    assert timeouts == [None]
+
+
+def test_ordinary_title_preserves_unread_empty_and_numeric_fields(content_library, tmp_path):
+    sections = [{"type": "banner", "heading": "Dawn", "*": "", "count": 0, "delta": -3, "tags": [],
+                 "active": False, "extra": None, "details": {}}]
+    rules = [{"match": {"type": "banner"}, "block": "hero", "fields": {"title": "/heading"}}]
+    content, report = remap(content_library, tmp_path, sections, rules)
+    assert content["blocks"] == [{"type": "hero", "title": "Dawn"}]
+    assert report["findings"] == []
+    assert_unmapped(report, ["/0/*", "/0/count", "/0/delta", "/0/tags"])
 
 
 def test_star_title_leaves_other_banner_fields_unread(content_library, tmp_path):
