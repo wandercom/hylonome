@@ -1,4 +1,7 @@
 """Measure the original text runs in Chromium before checking the local page with verify."""
+from functools import partial
+import subprocess
+
 import pytest
 
 from tests.composition_support import language_for_content
@@ -12,6 +15,13 @@ pytestmark = pytest.mark.browser
 GRID = "section {display:grid; width:64px; grid-template-columns:64px}"
 FLEX = "section {display:flex; width:64px; flex-direction:column}"
 COLUMNS = "section {display:grid; grid-template-columns:1fr 64px} h1 {display:block} div {width:64px}"
+
+
+@pytest.fixture
+def library(library):
+    # The standard browser phase guard already bounds language setup and verification.
+    library.cli = partial(library.cli, timeout=None)
+    return library
 
 
 def open_hero(tmp_path, page, title, word, css, body_template="{}"):
@@ -39,12 +49,28 @@ def verify_hero(library, language, path, widths=(375,)):
     document["vocabulary"] = "v7"
     library.write(document)
     report = library.json("verify", document["id"], "--page", path, "--widths", ",".join(map(str, widths)),
-                          "--no-javascript", cwd=library.project, code=(0, 1), timeout=240)
+                          "--no-javascript", cwd=library.project, code=(0, 1))
     assert report["checked"]["widths"] == list(widths), report
     assert [item["id"] for item in report["checked"]["pages"]] == [path.stem], report
     assert not findings(report, "render"), report
     assert_word_break_measurements(report)
     return report
+
+
+def test_hero_setup_and_verify_use_no_cli_timeout(library, request, tmp_path, monkeypatch):
+    run = subprocess.run
+    timeouts = []
+
+    def record_timeout(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return run(*args, **kwargs)
+
+    # A missing page exercises the real verify command and must still fail before rendering.
+    monkeypatch.setattr(subprocess, "run", record_timeout)
+    language = request.getfixturevalue("language")
+    with pytest.raises(AssertionError, match=r"expected exit \(0, 1\), got 2"):
+        verify_hero(library, language, tmp_path / "hero.html")
+    assert timeouts and all(timeout is None for timeout in timeouts), timeouts
 
 
 def split_word(locator, word):
