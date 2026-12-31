@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import subprocess
 from urllib.parse import urlencode
 
 import pytest
@@ -15,6 +16,19 @@ from tests.support import request
 from tests.test_m4_kinbase_facts import fixed_hue, raw_settled
 
 BRIEF = "A green reading room"
+
+
+@pytest.fixture
+def library(library):
+    # Clear both the CLI default and the explicit timeouts passed by the M3 helpers.
+    cli = library.cli
+
+    def run_cli(*args, **kwargs):
+        kwargs["timeout"] = None
+        return cli(*args, **kwargs)
+
+    library.cli = run_cli
+    return library
 
 
 def reading_room(library, *, round_cap=None):
@@ -100,12 +114,42 @@ def refresh_hue(library, kinbase_seam, session):
     empty_installation.mkdir()
     result = library.json("generate", "derive", session, "--language", "reading-room",
                           env={"PLAYWRIGHT_BROWSERS_PATH": str(empty_installation)},
-                          cwd=library.project, code=2, timeout=90)
+                          cwd=library.project, code=2)
     assert "draft retained" in result["error"]
     refreshed = raw_settled(library, session)
     hue = refreshed["settled"]["hue-family"]
     assert hue["fixed"] is True and hue["value"] == 200 and hue["choices"] == []
     return refreshed
+
+
+@pytest.mark.parametrize("delayed", [False, True], ids=["normal", "delayed-derive"])
+def test_hue_refresh_rejects_a_retry_but_allows_revision(library, kinbase_seam, monkeypatch, delayed):
+    run = subprocess.run
+
+    def run_command(command, **kwargs):
+        # Model derive outlasting a subprocess deadline without sleeping.
+        if delayed and "derive" in command and kwargs.get("timeout") is not None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_command)
+    session, root, _ = start(library, BRIEF)
+    first = pair(library, session, root)
+    assert "hue-family" in first["dimensions"]
+    other, = set(first["dimensions"]) - {"hue-family"}
+    neither = choose(library, session, root, first, "neither")
+    retry = pair(library, session, root)
+    assert retry["pair"] != first["pair"] and retry["round"] == 2
+    assert "hue-family" in retry["dimensions"]
+    refreshed = refresh_hue(library, kinbase_seam, session)
+    assert other in refreshed["unsettled"]
+    assert_rejected(library, session, root, retry, "B")
+
+    revision = choose(library, session, root, first, "A", supersedes=neither["id"])
+    assert log_records(root) == [neither, revision]
+    resolved = raw_settled(library, session)["settled"]
+    assert resolved["hue-family"] == refreshed["settled"]["hue-family"]
+    assert resolved[other] == {"value": first["a"]["values"][other], "choices": [revision["id"]]}
 
 
 def test_derive_fixing_hue_invalidates_the_whole_comparison(library, kinbase_seam):
