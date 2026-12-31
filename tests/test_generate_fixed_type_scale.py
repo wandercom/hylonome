@@ -1,5 +1,6 @@
 """B17: measure the resolved type scale without rewriting authoritative inputs."""
 
+from contextlib import nullcontext
 from functools import partial, partialmethod
 import json
 import subprocess
@@ -11,6 +12,7 @@ from kinbase_design.generate.theory import language
 from kinbase_design.ingest.reporting import measured
 from kinbase_design.vocabulary import load
 from tests import m3_support
+from tests.conftest import browser_phase_guard
 from tests.m1_support import findings
 from tests.m2_support import assert_provenance, assert_valid_draft, provenance_at, read_json
 from tests.m4_kinbase_support import kinbase_seam, machine_fact, set_facts
@@ -205,7 +207,6 @@ def test_retained_summary_runs_without_cli_deadlines(library, kinbase_seam, tmp_
     assert cli_timeouts and all(timeout is None for timeout in cli_timeouts), cli_timeouts
 
 
-@pytest.mark.browser
 def test_all_rem_sizes_reach_the_checked_draft_summary(library, kinbase_seam, request, cli_timeouts):
     session, _, _ = fixed_session(library, kinbase_seam, ALL_REM)
     # Derive attempts the real check. A Chromium startup failure still writes a reviewable draft.
@@ -224,5 +225,16 @@ def test_all_rem_sizes_reach_the_checked_draft_summary(library, kinbase_seam, re
     else:
         assert_chromium_unavailable(root, summary, output)
     assert cli_timeouts and all(timeout is None for timeout in cli_timeouts), cli_timeouts
-    assert request.node.get_closest_marker("browser") is not None
+    assert request.node.get_closest_marker("browser") is None
     assert request.node.get_closest_marker("browser_timeout") is None
+
+
+@pytest.mark.parametrize("case", [
+    test_all_rem_sizes_reach_the_checked_draft_summary,
+    test_unavailable_chromium_retains_the_all_rem_summary,
+])
+def test_all_rem_summaries_have_no_phase_deadline(request, case):
+    # Check the real guard even if a browser marker would deselect the case.
+    item = pytest.Function.from_parent(request.node.parent, name=case.__name__)
+    for phase in ("setup", "call", "teardown"):
+        assert isinstance(browser_phase_guard(item, phase), nullcontext)
