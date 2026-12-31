@@ -15,6 +15,40 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def create_editorial(library):
+    from kinbase_design.ingest.documents import read_document, write_document
+    from kinbase_design.ingest.provenance import revised_shared
+    from kinbase_design.language import validate
+    from kinbase_design.language.revisions import changed_document
+    from kinbase_design.language.versions import digest
+    from kinbase_design.storage import inside, load_language, save_language
+
+    source = library / "languages" / "lantern"
+    target = library / "languages" / "editorial"
+    parent = load_language(library, source.name)
+    parent_version = digest(parent)
+    method = f"Forked from {source.name}@{parent_version} with lighter paper"
+    doc = changed_document(parent, {"/style/color/paper/$value": "#fefefe"})
+    doc["id"] = target.name
+    doc["name"] = "Editorial Example"
+    doc["provenance"] = {"kind": "chosen", "method": method}
+
+    # Copy only asset files so the first save has no predecessor.
+    target.mkdir()
+    assets = source / "assets"
+    if assets.is_dir():
+        shutil.copytree(assets, target / "assets")
+    if not validate(library, target.name, doc)["accepted"]:
+        raise ValueError("Editorial Example did not validate")
+
+    # save_language inherits evidence only on edits. Start with the fork point's records.
+    evidence = inside(source, "provenance", parent_version + ".json")
+    prior = read_document(evidence) if evidence.is_file() else {}
+    provenance = revised_shared(parent, doc, prior, "editorial-example-lighter-paper")
+    saved = save_language(library, target.name, doc, reason=method)
+    write_document(inside(target, "provenance", saved["version"] + ".json"), provenance)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True,
@@ -34,17 +68,7 @@ def main():
         shutil.copytree(shipped / "languages" / language, library / "languages" / language)
     shutil.copytree(shipped / "vocabulary" / "v7", library / "vocabulary" / "v7")
     shutil.copy2(shipped / "FONT-LICENSE.txt", library / "FONT-LICENSE.txt")
-    # Use the shipped Lantern assets and vocabulary with a distinctly
-    # identified synthetic third variant. Do not copy immutable snapshots
-    # from a different language into the new language's version history.
-    source = library / "languages" / "lantern"
-    target = library / "languages" / "editorial"
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns("versions", "provenance", "revisions.json", "working.lock"))
-    doc = json.loads((target / "working.json").read_text())
-    doc["id"] = "editorial"
-    doc["name"] = "Editorial Example"
-    doc["style"]["color"]["paper"]["$value"] = "#fefefe"
-    (target / "working.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    create_editorial(library)
     env = {key: value for key, value in os.environ.items()
            if key not in ("KINBASE_DESIGN_LIBRARY", "KINBASE_DESIGN_WORKSPACE", "KINBASE_DESIGN_LLM_COMMAND", "PYTHONPATH")}
     out = root / "page"
