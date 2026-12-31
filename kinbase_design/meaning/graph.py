@@ -166,16 +166,17 @@ def choose(workspace, vocabulary, corpus, subject, author, meaning=None, gap=Non
             raise ValueError(problem)
     elif not isinstance(gap, str) or not gap.strip() or len(gap) > MEANING_MAX_NOTE:
         raise ValueError('A gap needs a reason')
-    previous = [d for d in decisions(workspace, corpus) if d['subject'] == subject]
-    entry = {'id': 'decision-' + uuid4().hex, 'ts': datetime.now(timezone.utc).isoformat(), 'author': author.strip(),
-             'subject': subject, 'meaning': meaning, 'gap': gap if meaning is None else None, 'note': note,
-             'supersedes': previous[-1]['id'] if previous else None}
     path = inside(folder(workspace, corpus), 'decisions.jsonl')
     with path.open('a', encoding='utf-8') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
+        # The predecessor is the last decision for this token in append order.
+        previous = [d for d in decisions(workspace, corpus) if d['subject'] == subject]
+        entry = {'id': 'decision-' + uuid4().hex, 'ts': datetime.now(timezone.utc).isoformat(), 'author': author.strip(),
+                 'subject': subject, 'meaning': meaning, 'gap': gap if meaning is None else None, 'note': note,
+                 'supersedes': previous[-1]['id'] if previous else None}
         stream.write(json.dumps(entry, ensure_ascii=False) + '\n')
         stream.flush()
-    return {'corpus': corpus, **effective(workspace, vocabulary, corpus)[subject]}
+        return {'corpus': corpus, **effective(workspace, vocabulary, corpus)[subject]}
 
 
 def sync(library, workspace, vocabulary, corpus):

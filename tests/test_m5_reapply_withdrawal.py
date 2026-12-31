@@ -2,13 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+import fcntl
 import io
 import json
 import os
-from pathlib import Path
 import random
 import shutil
-from threading import Barrier
 from urllib.parse import urlencode
 
 import pytest
@@ -45,6 +44,7 @@ def command(case, *args, code=0):
 
 
 def case_at(root):
+    root = root.resolve()
     return LibraryCase(root, root / "library", root / "workspace")
 
 
@@ -80,14 +80,18 @@ def apply_choices(case):
     return result
 
 
-def interrupt(case, filename):
-    target = case.workspace / "drafts" / "trial" / filename
+def interrupt(case, filename, *, after=None):
+    draft = case.workspace / "drafts" / "trial"
+    target = draft / filename
     replace = os.replace
+    replaced = set()
 
     def cut(source, destination, **kwargs):
-        if destination == target:
+        if destination == target and (after is None or draft / after in replaced):
             raise KeyboardInterrupt("interrupted placement")
-        return replace(source, destination, **kwargs)
+        result = replace(source, destination, **kwargs)
+        replaced.add(destination)
+        return result
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(os, "replace", cut)
@@ -139,6 +143,26 @@ def test_withdrawal_restores_control_and_saved_query(trial):
     check_withdrawal(trial)
 
 
+@pytest.mark.parametrize("filename, after", [
+    (None, None), ("provenance.json", "working.json"), ("state.json", None), ("state.json", "provenance.json"),
+])
+def test_withdrawal_after_first_border_placement(trial, filename, after):
+    original = trial.read("trial")["roles"]["control"]
+    choice = choose(trial, "add-border")
+    if filename is None:
+        apply_choices(trial)
+    else:
+        interrupt(trial, filename, after=after)
+    if filename is None or after == "provenance.json":
+        draft = trial.workspace / "drafts" / "trial"
+        control = json.loads((draft / "working.json").read_bytes())["roles"]["control"]
+        assert control["neutral"]["border-color"] == "{" + EXTRA + "}"
+        record = json.loads((draft / "provenance.json").read_bytes())["/roles/control/neutral/border-color"]
+        assert record["mapping"] == EXTRA and choice["decision"] in record["choice"]
+    check_withdrawal(trial)
+    assert trial.read("trial")["roles"]["control"] == original
+
+
 def withdraw(app, note):
     data = urlencode(dict(subject=BRAND, decision="gap", gap=GAP[1], author="local", note=note)).encode()
     response = request(app, "/meaning/demo/choose", "POST", data, "application/x-www-form-urlencoded")
@@ -172,23 +196,38 @@ def test_withdrawals_link_in_append_order_before_first_response(trial):
 
 def simultaneous_gaps(case):
     app = create_app(case.library, case.workspace)
-    barrier = Barrier(2)
-    open_path = Path.open
     log = case.workspace / "meaning" / "demo" / "decisions.jsonl"
+    before = decisions(case) if log.exists() else []
+    flock = fcntl.flock
 
-    def together(path, mode="r", *args, **kwargs):
-        if path == log and mode == "a":
-            barrier.wait(timeout=5)
-        return open_path(path, mode, *args, **kwargs)
+    # Let the other form append while the first writer is about to take the log lock.
+    def together(stream, operation):
+        if stream.name == str(log) and operation == fcntl.LOCK_EX:
+            patch.undo()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(withdraw, app, "right").result()
+        return flock(stream, operation)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(Path, "open", together)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(lambda note: withdraw(app, note), ("left", "right")))
-    left, right = decisions(case)[-2:]
+        patch.setattr(fcntl, "flock", together)
+        withdraw(app, "left")
+    *earlier, left, right = decisions(case)
+    assert earlier == before
     assert {left["note"], right["note"]} == {"left", "right"}
     assert left["id"] != right["id"]
     assert all(item["subject"] == BRAND and item["meaning"] is None for item in (left, right))
+    previous = next((item["id"] for item in reversed(before) if item["subject"] == BRAND), None)
+    assert left["supersedes"] == previous
+    assert right["supersedes"] == left["id"]
+
+
+def test_simultaneous_withdrawals_link_in_append_order(trial):
+    simultaneous_gaps(trial)
+    first, second = decisions(trial)
+    mappings = command(trial, "meaning", "show", "demo")["mappings"]
+    brand = next(item for item in mappings if item["subject"] == BRAND)
+    assert brand["decisions"] == [first, second]
+    assert brand["status"] == "gap" and brand["decision"] == second["id"]
 
 
 def expected_text(current):
