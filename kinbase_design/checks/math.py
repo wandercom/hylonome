@@ -71,13 +71,12 @@ def spacing_exception(target, others):
     cx,cy = x+w/2,y+h/2
     for other in others:
         ox,oy,ow,oh = other
+        dx = max(ox-cx,0,cx-(ox+ow))
+        dy = max(oy-cy,0,cy-(oy+oh))
+        if math.hypot(dx,dy) < radius:
+            return False
         if ow < CHECK_TARGET_SIZE or oh < CHECK_TARGET_SIZE:
             if math.hypot(cx-(ox+ow/2),cy-(oy+oh/2)) < CHECK_TARGET_SIZE:
-                return False
-        else:
-            dx = max(ox-cx,0,cx-(ox+ow))
-            dy = max(oy-cy,0,cy-(oy+oh))
-            if math.hypot(dx,dy) < radius:
                 return False
     return True
 
