@@ -24,10 +24,18 @@ def screenshots(workspace, urls, files, adapter):
     settings=ingest_config()
     urls=list(dict.fromkeys(public_url(url) for url in urls))
     if not urls or len(urls)>settings.max_pages:raise ValueError(f'Apply screenshots require 1–{settings.max_pages} page URLs')
+    requested_widths=widths(settings.widths)
     result=run_job('kinbase_design.artifacts.capture_worker',{
-        'workspace':str(workspace),'urls':urls,'widths':widths(settings.widths),
+        'workspace':str(workspace),'urls':urls,'widths':requested_widths,
         'settings':settings.to_dict(),'injected_css':injected_css(files,adapter)})
     captured=parse_json(read_member(workspace,result['artifact'],'capture.json'))
+    complete={(page['url'],view['width']) for page in captured['pages'] for view in page['views']
+              if type(view.get('width')) is int and view.get('screenshot') and view.get('injected')}
+    missing=[f'{url} at {width} px' for url in urls for width in requested_widths if (url,width) not in complete]
+    if missing:
+        message='Missing Apply screenshot pairs for '+', '.join(missing)
+        if result['problems']:message+='\n'+json.dumps(result['problems'])
+        raise ValueError(message)
     pairs=[];images={}
     for page in captured['pages']:
         for view in page['views']:
