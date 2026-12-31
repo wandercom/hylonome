@@ -1,5 +1,6 @@
 """Control rows on local pages, through verify and the worker's first-view boundary."""
 
+from functools import partial
 import json
 import re
 import subprocess
@@ -8,7 +9,6 @@ import sys
 import pytest
 
 from tests.support import ROOT, pointer_value
-from tests.test_m6_verify import verify
 from tests.test_verify_empty_space import PARAGRAPH, WIDTHS, by_width, observe, opening, review, site, values
 
 pytestmark = pytest.mark.browser
@@ -20,6 +20,18 @@ STYLE = """
   @media (min-width:800px) {.choices {--size:144px}}
 """
 STRIP = '<div class="names">' + "".join(f"<span>{name}</span>" for name in NAMES) + "</div>"
+
+
+@pytest.fixture
+def library(library):
+    # The browser phase guard already bounds setup (including vocabulary) and the test.
+    library.cli = partial(library.cli, timeout=None)
+    return library
+
+
+def verify(library, reference, page, *extra, widths="320,1280", code=(0, 1)):
+    return library.json("verify", reference, "--page", page, "--widths", widths, *extra,
+                        cwd=library.project, code=code)
 
 
 def picks(compact=False, identity="picks"):
@@ -336,8 +348,7 @@ def test_fractional_excess_must_exceed_tolerance_at_a_custom_width(library, lang
       const edge=e.getBoundingClientRect().left+e.clientLeft+e.clientWidth;
       return [e.clientWidth,e.scrollWidth,e.lastElementChild.getBoundingClientRect().right-edge];
     })""") == [[240, 241, 0.75], [240, 241, 1]]
-    report = library.json("verify", language["id"], "--page", path, "--widths", "640", "--no-javascript",
-                          cwd=library.project, code=0, timeout=240)
+    report = verify(library, language["id"], path, "--no-javascript", widths="640", code=0)
     assert report["checked"]["widths"] == [640]
     finding = row_review(report, "control-overflow", "Cedar", "Hill", (640,))
     assert row_findings(report) == [finding]
@@ -519,6 +530,16 @@ def test_grouped_failure_excludes_only_the_failed_first_view(library, language, 
     evaluation.add("render", "vemli", 1280, measured="Screenshot failed")
     failure, = group_rendered(evaluation.findings)
     assert len(failure["occurrences"]) == 2
+    report = summarize_in_process(library, vocabulary, observations, failure, order)
+    assert [f for f in report["findings"] if f["rule"] == "render"] == [failure]
+    assert list(report["summary"]["first_view"]["vemli"]) == ["320"]
+    assert row_findings(report) == [row_review(report, "control-wrap", "Picks", "S6", (320,))]
+    for finding in report["findings"]:
+        if finding["rule"] != "render":
+            assert [row["width"] for row in finding["occurrences"]] == [320]
+
+
+def summarize_in_process(library, vocabulary, observations, failure, order):
     code = """
 import json
 import sys
@@ -538,13 +559,34 @@ print(json.dumps({"findings": findings, "summary": summary}))
 """
     result = subprocess.run(
         [sys.executable, "-B", "-c", code, order], cwd=ROOT, env=library.environment(),
-        input=json.dumps([vocabulary, observations, failure]), capture_output=True, text=True, timeout=30,
+        input=json.dumps([vocabulary, observations, failure]), capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
-    report = json.loads(result.stdout)
-    assert [f for f in report["findings"] if f["rule"] == "render"] == [failure]
-    assert list(report["summary"]["first_view"]["vemli"]) == ["320"]
-    assert row_findings(report) == [row_review(report, "control-wrap", "Picks", "S6", (320,))]
-    for finding in report["findings"]:
-        if finding["rule"] != "render":
-            assert [row["width"] for row in finding["occurrences"]] == [320]
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("delayed", [None, "vocabulary", "verify", "summary-first", "structure-first"])
+def test_row_commands_preserve_results_without_extra_deadlines(library, tmp_path, request, monkeypatch, delayed):
+    run = subprocess.run
+
+    def run_command(command, **kwargs):
+        # Model a child outlasting its caller's deadline without sleeping.
+        if delayed in command and kwargs.get("timeout") is not None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_command)
+    language = request.getfixturevalue("language")
+    vocabulary = request.getfixturevalue("vocabulary")
+    # A missing local page exercises the real verify command without launching Chromium.
+    path = tmp_path / "absent.html"
+    assert str(path) in verify(library, language["id"], path, "--no-javascript", widths="640", code=2)["error"]
+    assert str(path) in verify(library, language["id"], path, code=2)["error"]
+
+    observations = [{"constructs": [], "orphans": [], "firstView": {
+        "viewport": {"width": width, "height": 900}, "bands": [], "content": None}} for width in WIDTHS]
+    failure = {"rule": "render", "page": "vemli", "width": 1280}
+    for order in ("summary-first", "structure-first"):
+        report = summarize_in_process(library, vocabulary, observations, failure, order)
+        assert report["findings"] == [failure]
+        assert list(report["summary"]["first_view"]["vemli"]) == ["320"]
