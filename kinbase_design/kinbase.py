@@ -199,7 +199,7 @@ def fixed_inputs(snapshot):
 
 def apply_fixed(document,provenance,inputs):
     """Apply pointer values verbatim; ordinary language validation still judges them."""
-    from .findings import location
+    from .findings import array_index,location
     for pointer,entry in sorted(inputs.items(),key=lambda pair:(pair[0].count('/'),pair[0])):
         old_path,old_value=location(document,pointer)
         overlaps=[p for p,r in provenance.items() if r.get('kind')=='source' and
@@ -209,11 +209,11 @@ def apply_fixed(document,provenance,inputs):
         current=document;parts=[part.replace('~1','/').replace('~0','~') for part in pointer.split('/')[1:]]
         for part in parts[:-1]:
             if isinstance(current,dict):current=current.setdefault(part,{})
-            elif isinstance(current,list) and part.isdecimal() and int(part)<len(current):current=current[int(part)]
+            elif (index:=array_index(current,part)) is not None:current=current[index]
             else:raise ValueError('Authoritative pointer has no assignable parent: '+pointer)
         key=parts[-1]
         if isinstance(current,dict):current[key]=deepcopy(entry['value'])
-        elif isinstance(current,list) and key.isdecimal() and int(key)<len(current):current[int(key)]=deepcopy(entry['value'])
+        elif (index:=array_index(current,key)) is not None:current[index]=deepcopy(entry['value'])
         else:raise ValueError('Authoritative pointer is not assignable: '+pointer)
         for child in list(provenance):
             if child.startswith(pointer+'/'):del provenance[child]
