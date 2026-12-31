@@ -128,20 +128,25 @@
   // A neighbouring strip that repeats the controls' names is still labelling
   // the tools. Do not discard an unrelated paragraph just because it follows.
   const normalize=text=>text.normalize().toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
-  const name=e=>(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent).join('')||
-    e.getAttribute('aria-label')||[...e.labels||[]].map(l=>l.textContent).join('')||e.textContent||e.getAttribute('title');
+  const labelledBy=e=>(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent);
+  const name=e=>labelledBy(e).join('')||e.getAttribute('aria-label')||[...e.labels||[]].map(l=>l.textContent).join('')||
+    e.textContent||e.getAttribute('title');
+  const labelStrips=(group,names)=>{
+    const strips=[];
+    for(const side of ['previousElementSibling','nextElementSibling']){
+      let strip=group[side];
+      while(strip&&!occupied.has(strip))strip=strip[side];
+      if(!strip||(bands.has(strip)&&bands.get(strip)!=='labels')||strip.matches(action+','+media)||strip.querySelector(action+','+media))continue;
+      const labels=normalize(strip.textContent);
+      if(labels&&(labels===names||labels===normalize(group.textContent)))strips.push(strip);
+    }
+    return strips;
+  };
   for(const [group,role] of bands){
     if(role!=='toolbar')continue;
     const items=[...group.querySelectorAll(action)].filter(shown);
     if(!items.length)continue;
-    const names=normalize(items.map(name).join(''));
-    for(const side of ['previousElementSibling','nextElementSibling']){
-      let strip=group[side];
-      while(strip&&!occupied.has(strip))strip=strip[side];
-      if(!strip||bands.has(strip)||strip.matches(action+','+media)||strip.querySelector(action+','+media))continue;
-      const labels=normalize(strip.textContent);
-      if(labels&&(labels===names||labels===normalize(group.textContent)))bands.set(strip,'labels');
-    }
+    for(const strip of labelStrips(group,normalize(items.map(name).join(''))))bands.set(strip,'labels');
   }
 
   const excluded=e=>{
@@ -181,6 +186,87 @@
     return here.map(e=>item(e));
   };
   const results=select(result).filter(e=>main.contains(e)&&!excluded(e));
-  const firstView={viewport,bands:leading,content,results:initial(results),actions:initial(actions)};
+  // A control can be laid out entirely past a clipped edge. Keep its original
+  // box for row geometry without counting it as visible ink above.
+  const laidOut=e=>{
+    const r=e.getBoundingClientRect();
+    return r.width>0&&r.height>0&&e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+  };
+  const rowControl=toggles+',a[href],[role~="link" i],input[type="submit"],input[type="reset"],input[type="image"]';
+  const checkable='input[type="checkbox"],input[type="radio"]';
+  const choices=new Map();
+  for(const e of document.querySelectorAll(rowControl)){
+    // A switch's label is often the flex item and the input just its indicator.
+    const input=e.closest('label')?.control;
+    if(input&&input!==e&&input.matches(rowControl)&&(e.matches('label')||e.matches(toggles)))continue;
+    const labels=e.matches(checkable)?[...e.labels||[]].filter(laidOut):[];
+    const box=labels.find(l=>l.contains(e))||labels[0]||e;
+    if(laidOut(box))choices.set(box,e);
+  }
+  // Assign a choice only to its innermost shared layout container. Look
+  // through single-control wrappers and boxless display:contents elements.
+  const counts=new Map(),peers=new Map();
+  for(const box of choices.keys()){
+    for(let p=box.parentElement;p&&p!==document.documentElement;p=p.parentElement)
+      counts.set(p,(counts.get(p)||0)+1);
+  }
+  for(const [box,control] of choices){
+    let child=box;
+    for(let p=box.parentElement;p&&p!==document.documentElement;p=p.parentElement){
+      if(getComputedStyle(p).display==='contents')continue;
+      if(counts.get(p)===1){child=p;continue;}
+      const style=getComputedStyle(child);
+      if(['absolute','fixed'].includes(style.position))break;
+      if(!peers.has(p))peers.set(p,[]);
+      peers.get(p).push({box,control,child,style});
+      break;
+    }
+  }
+  const clean=text=>(text||'').trim().replace(/\s+/g,' ');
+  const pixels=value=>parseFloat(value)||0;
+  const ariaName=e=>clean(labelledBy(e).join(' '))||clean(e.getAttribute('aria-label'));
+  const checked=e=>{
+    if(e.matches(checkable))return e.indeterminate?'mixed':e.checked;
+    const state=clean(e.getAttribute('aria-checked')||e.getAttribute('aria-pressed')||e.getAttribute('aria-selected')).toLowerCase();
+    if(state==='true'||state==='false')return state==='true';
+    return state==='mixed'?state:null;
+  };
+  const choice=({box,control,child,style})=>{
+    const entry=item(control,null,box.getBoundingClientRect());
+    if(box!==control){
+      entry.control=entry.element;
+      entry.element=path(box);
+    }
+    const value=control.matches('input[type="button"],input[type="submit"],input[type="reset"]')?control.value:'';
+    const text=clean(box.innerText)||clean(value)||clean(control.getAttribute('alt'));
+    entry.name=ariaName(control)||ariaName(box)||text||clean(name(control));
+    if(text&&text!==entry.name)entry.text=text;
+    entry.checked=checked(control);
+    entry.outer_width=child.getBoundingClientRect().width+pixels(style.marginLeft)+pixels(style.marginRight);
+    return entry;
+  };
+  const rows=[];
+  for(const [group,members] of peers){
+    if(members.length<2)continue;
+    const s=getComputedStyle(group),flex=['flex','inline-flex'].includes(s.display),grid=['grid','inline-grid'].includes(s.display);
+    if(flex&&s.flexDirection.startsWith('column'))continue;
+    if(!flex&&!grid&&(prose.has(group)||members.some(m=>!m.style.display.startsWith('inline'))))continue;
+    const row=item(group,bands.get(group));
+    const left=row.box[0]+pixels(s.borderLeftWidth)+pixels(s.paddingLeft);
+    const right=row.box[0]+row.box[2]-pixels(s.borderRightWidth)-pixels(s.paddingRight);
+    const inner=Math.max(0,right-left);
+    const gap=pixels(s.columnGap)*(s.columnGap.endsWith('%')?inner/100:1);
+    const items=members.sort((a,b)=>a.style.order-b.style.order).map(choice);
+    const owner=group.closest(toolbar)||group;
+    const legend=group.matches('fieldset')&&group.querySelector(':scope > legend');
+    row.name=ariaName(group)||ariaName(owner)||clean(legend?.innerText)||clean(group.getAttribute('title'))||row.element;
+    const names=normalize(items.map(i=>i.name).join(''));
+    const strips=labelStrips(group,names);
+    if(owner!==group)strips.push(...labelStrips(owner,names));
+    rows.push({...row,items,labels:strips.map(e=>({...item(e,'labels'),text:clean(e.innerText)})),
+      inner_left:left,inner_width:inner,scroll_width:group.scrollWidth,overflow_x:s.overflowX,gap,
+      can_wrap:flex?s.flexWrap!=='nowrap':!grid&&!group.querySelector(':scope > br')});
+  }
+  const firstView={viewport,bands:leading,content,results:initial(results),actions:initial(actions),rows};
   return {constructs, orphans, firstView};
 }

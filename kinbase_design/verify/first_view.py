@@ -1,5 +1,6 @@
 """Advisory layout checks on the initial viewport of a site's own pages."""
 from ..findings import Finding, pointer
+from .rows import review_rows
 
 EMPTY_SPACE = {'band_percent': 40, 'viewport_percent': 10}
 LATE_CONTENT = {'viewport_percent': 50}
@@ -71,4 +72,5 @@ def summarize(findings, summary):
                        'review content starting halfway down the screen or later',
                        f'{content["element"]} starts {top:g} px from the top ({content["viewport_percent"]:g}% of the viewport height).',
                        'Shorten the bands above the first content block.')
+        review_rows(view, base, review)
     return other + list(groups.values())
