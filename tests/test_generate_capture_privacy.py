@@ -1,8 +1,10 @@
 """B6/B16: Generate packages captured originals only when independently supplied."""
 
+from functools import partial
 import hashlib
 from io import BytesIO
 import json
+import subprocess
 
 import pytest
 from fontTools.ttLib import TTFont
@@ -13,6 +15,7 @@ from kinbase_design.artifacts import import_bytes, import_file
 from kinbase_design.artifacts.bundle import metadata
 from kinbase_design.artifacts.capture_output import publish_capture
 from kinbase_design.generate import resources
+from tests import m3_support
 from tests.m2_support import captured_artifact, confined, dereference, read_json
 from tests.m3_support import candidate_directory, pair, start
 from tests.m4_kinbase_support import configure
@@ -26,6 +29,8 @@ from tests.test_versions_assets import make_font
 def offline_generate(library, monkeypatch):
     configure(library, library.project / "no-such-kinbase", library.project)
     monkeypatch.chdir(library.project)
+    # Keep the shared start and pair checks without their CLI deadline.
+    monkeypatch.setattr(m3_support, "generate", partial(m3_support.generate, timeout=None))
 
 
 def saved_capture(library, filename, data, kind="image"):
@@ -125,7 +130,18 @@ def test_captured_font_preserves_generated_body_families_and_stays_private(libra
         assert_not_packaged(directory, document["assets"], pond)
 
 
-def test_direct_image_remains_bound_and_only_supplied_bytes_are_saved(library, tmp_path):
+@pytest.mark.parametrize("delayed", [False, True], ids=["normal", "delayed-derive"])
+def test_direct_image_remains_bound_and_only_supplied_bytes_are_saved(
+        library, tmp_path, monkeypatch, delayed):
+    run = subprocess.run
+
+    def run_command(command, **kwargs):
+        # Model derive outlasting a test deadline without sleeping or timing the CLI.
+        if delayed and "derive" in command and kwargs.get("timeout") is not None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_command)
     lake = png()
     supplied = import_bytes(library.workspace, lake, "lake.png", "image")
     buffer = BytesIO()
@@ -146,9 +162,9 @@ def test_direct_image_remains_bound_and_only_supplied_bytes_are_saved(library, t
     empty = tmp_path / "empty-playwright-installation"
     empty.mkdir()
     result = library.json("generate", "derive", session, "--language", "pond", cwd=library.project,
-                          env={"PLAYWRIGHT_BROWSERS_PATH": str(empty)}, code=2, timeout=90)
+                          env={"PLAYWRIGHT_BROWSERS_PATH": str(empty)}, code=2, timeout=None)
     assert "draft retained" in result["error"]
-    assert library.json("save-draft", "pond", cwd=library.project)["saved"]
+    assert library.json("save-draft", "pond", cwd=library.project, timeout=None)["saved"]
     saved = library.read("pond")
     directory = library.path("pond").parent
     assert saved["components"]["listing-card"]["assets"]["media"] == binding
