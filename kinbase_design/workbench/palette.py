@@ -1,5 +1,6 @@
 """View-only color scale labels from retained source names, never inferred hue."""
 from collections import defaultdict
+from decimal import Decimal
 import re
 from ..language.tokens import Tokens, normalize
 
@@ -9,8 +10,11 @@ def named_step(name):
     name=name.strip()
     if re.search(r'(?:^|[./])(?:node_[^./]+|ingest\.v[0-9]+)(?:[./]|$)',name):return None
     match=re.fullmatch(r'(.+?)\s*[./_-]\s*([0-9]+)',name)
-    if not match or not re.search(r'[A-Za-z]',match[1]):return None
-    return match[1].strip(),int(match[2]),match[2]
+    if not match or not any(char.isalpha() for char in match[1]):return None
+    label=match[2]
+    try:step=int(label)
+    except ValueError:step=Decimal(label)  # Digit-only labels can exceed Python's integer conversion limit.
+    return match[1].strip(),step,label
 
 
 def palette_groups(palette, style):
