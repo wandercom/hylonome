@@ -89,9 +89,25 @@ def discover(workspace, vocabulary, corpus, artifact_ids, only=()):
     return show(workspace, vocabulary, corpus)
 
 
+def _read_decisions(stream, subject=None):
+    """Return the history and any newline needed before the next append."""
+    history, separator = [], ''
+    # splitlines() also splits on Unicode separators inside JSON strings.
+    for line in stream:
+        decision = parse_json(line)
+        if subject is None or decision['subject'] == subject:
+            history.append(decision)
+        separator = '' if line.endswith('\n') else '\n'
+    return history, separator
+
+
 def decisions(workspace, corpus):
     path = inside(folder(workspace, corpus), 'decisions.jsonl')
-    return [parse_json(line) for line in path.read_text(encoding='utf-8').splitlines()] if path.exists() else []
+    if not path.exists():
+        return []
+    with path.open(encoding='utf-8') as stream:
+        history, _ = _read_decisions(stream)
+        return history
 
 
 def certification(workspace, corpus):
@@ -167,14 +183,15 @@ def choose(workspace, vocabulary, corpus, subject, author, meaning=None, gap=Non
     elif not isinstance(gap, str) or not gap.strip() or len(gap) > MEANING_MAX_NOTE:
         raise ValueError('A gap needs a reason')
     path = inside(folder(workspace, corpus), 'decisions.jsonl')
-    with path.open('a', encoding='utf-8') as stream:
+    with path.open('a+', encoding='utf-8') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.seek(0)
         # The predecessor is the last decision for this token in append order.
-        previous = [d for d in decisions(workspace, corpus) if d['subject'] == subject]
+        previous, separator = _read_decisions(stream, subject)
         entry = {'id': 'decision-' + uuid4().hex, 'ts': datetime.now(timezone.utc).isoformat(), 'author': author.strip(),
                  'subject': subject, 'meaning': meaning, 'gap': gap if meaning is None else None, 'note': note,
                  'supersedes': previous[-1]['id'] if previous else None}
-        stream.write(json.dumps(entry, ensure_ascii=False) + '\n')
+        stream.write(separator + json.dumps(entry, ensure_ascii=False) + '\n')
         stream.flush()
         return {'corpus': corpus, **effective(workspace, vocabulary, corpus)[subject]}
 
