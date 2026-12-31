@@ -1,0 +1,259 @@
+"""A restore and its history entry must survive or fail together."""
+
+from contextlib import contextmanager
+import copy
+import fcntl
+import json
+import os
+from pathlib import Path
+import random
+
+import pytest
+
+from kinbase_design.language.revisions import history, restore, revise
+from tests.test_attention import contents
+from tests.test_versions_assets import expected_hash
+
+INK = "/style/color/ink/$value"
+
+
+def ink_version(language, color):
+    expected = copy.deepcopy(language)
+    expected["style"]["color"]["ink"]["$value"] = color
+    return expected_hash(expected)
+
+
+def assert_history(library, versions):
+    report = history(library.library, "tidal")
+    entries = json.loads(library.path().with_name("revisions.json").read_text())
+    assert report["revisions"] == entries
+    assert entries[-1]["after"] == versions[-1]
+    assert expected_hash(library.read()) == report["current"] == versions[-1]
+    assert [entry["sequence"] for entry in entries] == list(range(1, len(versions)))
+    assert [(entry["before"], entry["after"]) for entry in entries] == list(zip(versions, versions[1:]))
+    return entries
+
+
+@pytest.fixture
+def tidal_versions(library, language):
+    assert language["style"]["color"]["ink"]["$value"] == "#123456"
+    versions = [expected_hash(language)]
+    for color in ("#234567", "#345678"):
+        receipt = revise(library.library, "tidal", {INK: color}, expected_version=versions[-1])
+        versions.append(ink_version(language, color))
+        assert receipt["accepted"] is True and receipt["version"] == versions[-1]
+    assert_history(library, versions)
+    for version in versions:
+        snapshot = library.path().parent / "versions" / f"{version}.json"
+        assert expected_hash(json.loads(snapshot.read_text())) == version
+    return versions
+
+
+@contextmanager
+def failed_replacement(monkeypatch, path):
+    path = path.resolve()
+    error = OSError(f"Cannot replace {path.name}")
+    replace = os.replace
+    failed = False
+
+    def fail_once(source, destination, **kwargs):
+        nonlocal failed
+        if not failed and Path(destination).resolve() == path:
+            failed = True
+            raise error
+        return replace(source, destination, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_once)
+        with pytest.raises(OSError) as raised:
+            yield
+    assert raised.value is error
+
+
+@pytest.fixture
+def interrupt_restore(library, monkeypatch):
+    def interrupt(version, current, filename="revisions.json"):
+        with failed_replacement(monkeypatch, library.path().with_name(filename)):
+            restore(library.library, "tidal", version, expected_version=current)
+
+    return interrupt
+
+
+def test_failed_history_replacement_keeps_both_files_byte_for_byte(library, tidal_versions, interrupt_restore):
+    a, b, c = tidal_versions
+    working = library.path()
+    revisions = working.with_name("revisions.json")
+    # A valid library can use different whitespace from the writer's defaults.
+    for path in (working, revisions):
+        path.write_text(json.dumps(json.loads(path.read_text()), separators=(",", ":")))
+    before = working.read_bytes(), revisions.read_bytes()
+    provenance = contents(working.parent / "provenance")
+    interrupt_restore(b, c)
+    assert_history(library, [a, b, c])
+    assert (working.read_bytes(), revisions.read_bytes()) == before
+    assert contents(working.parent / "provenance") == provenance
+
+
+@pytest.mark.parametrize("filename", ["revisions.json", "working.json"])
+def test_failed_restore_removes_only_new_provenance(library, tidal_versions, interrupt_restore, filename):
+    a, b, c = tidal_versions
+    root = library.path().parent
+    original = root / "provenance" / f"{a}.json"
+    assert not original.exists()
+    snapshots = contents(root / "versions")
+    provenance = contents(root / "provenance")
+    assert set(snapshots) == {f"{version}.json" for version in tidal_versions}
+    assert set(provenance) == {f"{b}.json", f"{c}.json"}
+    working = library.path().read_bytes()
+    revisions = (root / "revisions.json").read_bytes()
+    interrupt_restore(a, c, filename)
+    assert not original.exists()
+    assert contents(root / "versions") == snapshots
+    assert contents(root / "provenance") == provenance
+    assert library.path().read_bytes() == working
+    assert (root / "revisions.json").read_bytes() == revisions
+    assert_history(library, tidal_versions)
+
+
+def test_restore_recovers_under_the_writer_lock(library, tidal_versions, monkeypatch):
+    a, _, c = tidal_versions
+    root = library.path().parent.resolve()
+    watched = {root / "working.json", root / "revisions.json", root / "provenance" / f"{a}.json"}
+
+    def check_lock(operation):
+        def checked(*paths, **kwargs):
+            # Probe the destination of a replacement or the file being removed.
+            if Path(paths[-1]).resolve() in watched:
+                with (root / "working.lock").open("r+") as other:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return operation(*paths, **kwargs)
+
+        return checked
+
+    with failed_replacement(monkeypatch, root / "revisions.json"):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", check_lock(os.replace))
+            patch.setattr(os, "unlink", check_lock(os.unlink))
+            restore(library.library, "tidal", a, expected_version=c)
+    assert_history(library, tidal_versions)
+    assert not (root / "provenance" / f"{a}.json").exists()
+
+
+def test_restoring_current_after_interruption_is_a_noop(library, tidal_versions, interrupt_restore):
+    a, b, c = tidal_versions
+    before = history(library.library, "tidal")
+    interrupt_restore(b, c)
+    receipt = restore(library.library, "tidal", c, expected_version=c)
+    assert receipt["changed"] is False and receipt["revision"] is None
+    assert receipt["previous"] == receipt["version"] == c
+    assert history(library.library, "tidal") == before
+    assert_history(library, [a, b, c])
+
+
+def test_interrupted_target_is_stale_for_the_next_restore(library, tidal_versions, interrupt_restore):
+    a, b, c = tidal_versions
+    before = history(library.library, "tidal")
+    interrupt_restore(b, c)
+    with pytest.raises(ValueError, match="Language changed"):
+        restore(library.library, "tidal", a, expected_version=b)
+    assert history(library.library, "tidal") == before
+    assert_history(library, tidal_versions)
+
+
+def test_interrupted_restore_releases_lock_and_retry_records_one_entry(library, tidal_versions, interrupt_restore):
+    a, b, c = tidal_versions
+    before = history(library.library, "tidal")["revisions"]
+    interrupt_restore(b, c)
+    with library.path().with_name("working.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    receipt = restore(library.library, "tidal", b, expected_version=c, reason="Return to dusk")
+    assert receipt["changed"] is True and receipt["revision"] == 3
+    assert receipt["previous"] == c and receipt["version"] == b
+    entries = assert_history(library, [a, b, c, b])
+    assert entries[:-1] == before
+    assert entries[-1]["restored_from"] == b
+    assert entries[-1]["reason"] == "Return to dusk"
+
+
+def test_unconditional_edit_after_interruption_starts_at_c(library, language, tidal_versions, interrupt_restore):
+    a, b, c = tidal_versions
+    interrupt_restore(b, c)
+    receipt = revise(library.library, "tidal", {INK: "#456789"})
+    d = ink_version(language, "#456789")
+    assert receipt["changed"] is True and receipt["revision"] == 3
+    assert receipt["previous"] == c and receipt["version"] == d
+    assert_history(library, [a, b, c, d])
+
+
+def test_failed_history_replacement_also_rolls_back_an_edit(library, language, tidal_versions, monkeypatch):
+    working = library.path()
+    revisions = working.with_name("revisions.json")
+    before = working.read_bytes(), revisions.read_bytes()
+    provenance = contents(working.parent / "provenance")
+    target = ink_version(language, "#456789")
+    assert f"{target}.json" not in provenance
+    with failed_replacement(monkeypatch, revisions):
+        revise(library.library, "tidal", {INK: "#456789"})
+    assert (working.read_bytes(), revisions.read_bytes()) == before
+    assert contents(working.parent / "provenance") == provenance
+    assert_history(library, tidal_versions)
+
+
+def test_render_failure_keeps_the_saved_restore(library, tidal_versions, tmp_path):
+    a, b, c = tidal_versions
+    blocked = tmp_path / "occupied-output"
+    blocked.write_text("This file cannot be a preview directory.")
+    receipt = restore(library.library, "tidal", a, expected_version=c, out=blocked)
+    assert receipt["rendered"]["built"] is False and receipt["rendered"]["error"].strip()
+    assert receipt["changed"] is True and receipt["revision"] == 3
+    assert receipt["version"] == a
+    entries = assert_history(library, [a, b, c, a])
+    assert entries[-1]["restored_from"] == a
+    assert (library.path().parent / "provenance" / f"{a}.json").is_file()
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_mixed_actions_after_interrupted_restore(library, language, tidal_versions, interrupt_restore, seed):
+    rng = random.Random(seed)
+    versions = list(tidal_versions)
+    root = library.path().parent / "versions"
+    snapshots = {version: (root / f"{version}.json").read_bytes() for version in versions}
+    actions = ["edit", "restore", "current", "stale", "interrupt"] * 10
+    actions.remove("interrupt")
+    rng.shuffle(actions)
+    actions.insert(0, "interrupt")
+
+    for step, action in enumerate(actions):
+        current = versions[-1]
+        earlier = [version for version in snapshots if version != current]
+        if action == "interrupt":
+            target = tidal_versions[1] if step == 0 else rng.choice(earlier)
+            interrupt_restore(target, current)
+        elif action == "stale":
+            target, stale = rng.sample(earlier, 2)
+            with pytest.raises(ValueError, match="Language changed"):
+                restore(library.library, "tidal", target, expected_version=stale)
+        elif action == "current":
+            receipt = restore(library.library, "tidal", current, expected_version=current)
+            assert receipt["changed"] is False and receipt["revision"] is None
+            assert receipt["version"] == current
+        elif action == "restore":
+            target = rng.choice(earlier)
+            receipt = restore(library.library, "tidal", target, expected_version=current)
+            assert receipt["changed"] is True and receipt["version"] == target
+            versions.append(target)
+        else:
+            color = f"#{seed:02x}{step:04x}"
+            target = ink_version(language, color)
+            receipt = revise(library.library, "tidal", {INK: color}, expected_version=current)
+            assert receipt["changed"] is True and receipt["version"] == target
+            versions.append(target)
+            data = (root / f"{target}.json").read_bytes()
+            assert expected_hash(json.loads(data)) == target
+            snapshots[target] = data
+
+        assert_history(library, versions)
+        for version, data in snapshots.items():
+            assert (root / f"{version}.json").read_bytes() == data, (step, action, version)

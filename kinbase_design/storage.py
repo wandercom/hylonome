@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from .config import MAX_JSON_BYTES
 
@@ -49,6 +50,13 @@ def read_json(path, max_bytes=MAX_JSON_BYTES):
     return parse_json(path.read_text(encoding="utf-8"))
 
 
+def _remove_after_error(path, error):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as cleanup:
+        error.add_note(f"Could not remove {path.name}: {cleanup}")
+
+
 def write_json(path, value, max_bytes=MAX_JSON_BYTES):
     data = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
     if len(data)>max_bytes:raise ValueError(f"JSON exceeds size limit: {path.name}")
@@ -58,9 +66,9 @@ def write_json(path, value, max_bytes=MAX_JSON_BYTES):
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
         os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    except BaseException as error:
+        _remove_after_error(Path(name), error)
+        raise
 
 
 def language_path(library, language_id):
@@ -112,14 +120,54 @@ def save_language(library, language_id, document, *, reason='', expected_version
                 write_document(next_provenance, provenance)
                 new_provenance = next_provenance
         try:
-            save_working(path,language_id,document)
-        except Exception:
+            if entry:
+                _save_revision(path, language_id, document, history_path, [*history, entry])
+            else:
+                save_working(path,language_id,document)
+        except BaseException as error:
             if new_provenance is not None:
-                new_provenance.unlink(missing_ok=True)
+                _remove_after_error(new_provenance, error)
             raise
-        if entry:write_json(history_path,[*history,entry])
     return {'language':language_id,'changed':changed,'previous':before,'version':after,
             'ref':language_id+'@'+after,'revision':entry['sequence'] if entry else None}
+
+
+def _file_identity(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _save_revision(path, language_id, document, history_path, revisions):
+    # Keep both originals ready to rename back, even if the disk fills up.
+    # write_json replaces directory entries, so only changed entries need undoing.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".save-", ignore_cleanup_errors=True) as directory:
+        originals = {target: _file_identity(target) for target in (path, history_path)}
+        for target, identity in originals.items():
+            if identity is None:
+                continue
+            backup = Path(directory) / target.name
+            try:
+                os.link(target, backup, follow_symlinks=False)
+            except (OSError, NotImplementedError):
+                shutil.copy2(target, backup, follow_symlinks=False)
+        try:
+            save_working(path, language_id, document)
+            write_json(history_path, revisions)
+        except BaseException as error:
+            for target, identity in originals.items():
+                try:
+                    if _file_identity(target) == identity:
+                        continue
+                    if identity is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        os.replace(Path(directory) / target.name, target)
+                except OSError as rollback:
+                    error.add_note(f"Could not restore {target.name}: {rollback}")
+            raise
 
 
 def save_working(path, language_id, document):
