@@ -2,17 +2,32 @@
   const result={words:[],labelPairs:[]},groups=new Map(),widths=new Map();
   const contentWidth=e=>{const s=getComputedStyle(e);return Math.max(0,e.getBoundingClientRect().width-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)-parseFloat(s.borderLeftWidth)-parseFloat(s.borderRightWidth));};
   const block=e=>{while(e.parentElement&&['inline','contents'].includes(getComputedStyle(e).display))e=e.parentElement;return e;};
+  const visibleText=(node,owner)=>{
+    const e=node.parentElement;
+    if(visible(e))return true;
+    if(getComputedStyle(e).display!=='contents')return false;
+    // A contents element has no box of its own. Its text can still paint in the block.
+    for(let p=e;p;p=p.parentElement){
+      const s=getComputedStyle(p);
+      if(s.display==='none'||s.visibility!=='visible'||parseFloat(s.opacity)===0)return false;
+    }
+    const range=document.createRange();range.selectNodeContents(node);
+    return visibleLines(owner,range).length>0;
+  };
   const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let order=0;
   for(let node=walker.nextNode();node;node=walker.nextNode(),order++){
-    const e=node.parentElement;if(!visible(e)||e.closest('script,style'))continue;
-    const owner=block(e);let group=groups.get(owner);
-    if(!group){group={text:'',parts:[],last:order-1};groups.set(owner,group);}
+    const e=node.parentElement;if(e.closest('script,style'))continue;
+    const owner=block(e);if(!visibleText(node,owner))continue;
+    // Group inline runs by slot without merging separate blocks inside it.
+    const slot=e.closest('[data-kd-slot]'),source=slot&&owner.contains(slot)?slot:owner;
+    let group=groups.get(source);
+    if(!group){group={owner,text:'',parts:[],last:order-1};groups.set(source,group);}
     if(group.last!==order-1)group.text+=' ';
-    group.parts.push({node,start:group.text.length,end:group.text.length+node.textContent.length});
+    group.parts.push({node,order,start:group.text.length,end:group.text.length+node.textContent.length});
     group.text+=node.textContent;group.last=order;
   }
-  for(const [owner,group] of groups){
-    const blockWidth=contentWidth(owner),availableWidth=column(owner,true).columnWidth;
+  for(const [source,group] of groups){
+    const owner=group.owner,blockWidth=contentWidth(owner),availableWidth=column(source,true).columnWidth;
     for(const match of group.text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)){
       const start=match.index,end=start+match[0].length,parts=group.parts.filter(p=>p.end>start&&p.start<end);
       if(!parts.length)continue;
@@ -27,7 +42,9 @@
         if(!widths.has(key)){context.font=font;widths.set(key,context.measureText(text).width+(parseFloat(s.letterSpacing)||0)*text.length);}
         wordWidth+=widths.get(key);
       }
-      result.words.push({...identity(owner),key:owner.dataset.kdCheck+':'+start,word:match[0],lines:lines.length,wordWidth,blockWidth,availableWidth});
+      // The same text node can have a different containing block at another viewport.
+      const key=parts[0].order+':'+range.startOffset;
+      result.words.push({...identity(source),key,word:match[0],lines:lines.length,wordWidth,blockWidth,availableWidth});
     }
   }
   const distance=(a,b)=>{
