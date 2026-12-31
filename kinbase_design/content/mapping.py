@@ -38,11 +38,11 @@ def assign(root, path, value):
         else:raise ValueError('Conflicting content field paths')
 
 
-def mapped_value_findings(kind, field, value, item=False):
+def mapped_value_findings(kind, field, value, item=False, scope=None):
     """Validate one projection with the content validator, before copying it.
 
-    Other fields may be supplied by later projections. Findings outside this
-    field (including missing siblings) remain the final document's concern.
+    Empty alt text needs the decorative flag of the same projected image.
+    Findings outside this field remain the final document's concern.
     """
     probe={'schema':'kinbase-content/1','page':{'title':'Mapping'},'site':{'name':'Mapping'},'blocks':[]}
     if not item and field.split('/')[0] in {'page','site','footer'}:
@@ -51,6 +51,10 @@ def mapped_value_findings(kind, field, value, item=False):
         target={};probe['blocks']=[{'type':'collection','items':[target]}];prefix='/blocks/0/items/0'
     else:
         target={'type':kind};probe['blocks']=[target];prefix='/blocks/0'
+    if scope is not None and field.endswith('/alt'):
+        sibling=field.rsplit('/',1)[0]+'/decorative'
+        try:assign(target,sibling,lookup(scope,'/'+sibling))
+        except KeyError:pass
     assign(target,field,deepcopy(value))
     path=prefix+'/'+field
     checked,_,_=validate_content(probe,Path('mapped-value.json'),check_images=False)
@@ -58,15 +62,56 @@ def mapped_value_findings(kind, field, value, item=False):
             if f['pointer']==path or f['pointer'].startswith(path+'/')]
 
 
+def embedded_alts(field, value, flags, position):
+    """A mapped image or array may also have a separately mapped flag."""
+    images={}
+    if not isinstance(value,(dict,list)):return images
+    for path,(order,flag) in flags.items():
+        if path!=field and not path.startswith(field+'/'):continue
+        suffix=path[len(field):]
+        try:image=lookup(value,suffix)
+        except KeyError:continue
+        if not isinstance(image,dict) or image.get('alt')!='':continue
+        # Fill an absent flag, but preserve the order of explicit writes to the same field.
+        if flag is True and ('decorative' not in image or (order>position and image['decorative'] is False)):
+            image['decorative']=True
+        if path=='site/logo' or (flag is False and order>position):images[suffix+'/alt']=image
+    return images
+
+
 def map_sections(mapping_file, sections_file, out):
     mapping_file,sections_file,out=map(lambda p:Path(p).resolve(),(mapping_file,sections_file,out))
     if out in (mapping_file,sections_file):raise ValueError('Mapped content must not overwrite its inputs')
     mapping,source=read_json(mapping_file),read_json(sections_file)
-    findings=[];unmapped=[];origins={};missing_origins={}
-    def issue(document,file,path,expected):
+    findings=[];unmapped=[];origins={};missing_origins={};empty_alts={}
+    def issue(document,file,path,expected,slot=None):
         p,value=location(document,path)
-        findings.append(Finding('violation','section-map',str(file),p,value,expected,expected).to_dict())
+        finding=Finding('violation','section-map',str(file),p,value,expected,expected).to_dict()
+        if slot is None:findings.append(finding)
+        else:findings[slot]=finding
+        return finding
     def bad(path,message):issue(mapping,mapping_file,path,message)
+    def omit(source_pointer,invalid,slot=None):
+        for suffix,expected in invalid:
+            finding=issue(source,sections_file,source_pointer+suffix,expected,slot)
+            finding['message']='Mapped field omitted: '+expected
+            slot=None
+    def finish_alts(path):
+        # Check each image when complete or just before another field replaces it.
+        for dest in list(empty_alts):
+            if dest!=path and not dest.startswith(path+'/'):continue
+            scope,field,source_pointer,kind,item,slot=empty_alts.pop(dest)
+            invalid=mapped_value_findings(kind,field,'',item,scope)
+            if invalid:omit(source_pointer,invalid,slot)
+            elif dest!=path:
+                assign(scope,field,'');origins[dest]=source_pointer
+                if missing_origins.get(dest)==source_pointer:del missing_origins[dest]
+    def defer_alt(scope,field,dest,source_pointer,kind,item):
+        if dest in empty_alts:finish_alts(dest)
+        # Preserve finding order and the latest missing source while validation waits.
+        empty_alts[dest]=(scope,field,source_pointer,kind,item,len(findings))
+        findings.append(None)
+        missing_origins[dest]=source_pointer
     def object(value,path,allowed,required=()):
         if not isinstance(value,dict):bad(path,'an object');return False
         for key in value.keys()-set(allowed):bad(path+pointer(key),'a declared mapping field')
@@ -119,33 +164,55 @@ def map_sections(mapping_file, sections_file, out):
         index,rule=(specific or candidates)[0]
         block={'type':rule['block']};target_pointer=pointer('blocks',len(document['blocks']))
         origins[target_pointer]=p;consumed=set()
+        def consume(ref):
+            keys=parts(ref)
+            if keys:consumed.add(keys[0])
+            else:consumed.update(record)
         def project(field_map,record,base,target,target_base,mapping_base,allow_global=False):
             nonlocal mapping_invalid
-            for field,ref in field_map.items():
+            values={};flags={}
+            for position,(field,ref) in enumerate(field_map.items()):
+                try:value=lookup(record,ref)
+                except KeyError:continue
+                values[field]=value
+                if field.endswith('/decorative'):flags[field.rsplit('/',1)[0]]=(position,value)
+                # Other records can still supply or replace fields of the shared logo.
+                elif field=='site/logo':flags.setdefault(field,(position,None))
+                elif allow_global and '/'+field in empty_alts:
+                    if value=='' or not mapped_value_findings(rule['block'],field,value):finish_alts('/'+field)
+            for position,(field,ref) in enumerate(field_map.items()):
                 scope=target;relative=field;dest=target_base+'/'+field
                 if allow_global and field.split('/')[0] in {'page','site','footer'} and '/' in field:
                     scope=document;dest='/'+field
                 source_pointer=base+ref
-                try:value=deepcopy(lookup(record,ref))
-                except KeyError:
+                if field not in values:
                     missing_origins[dest]=source_pointer
                     continue
-                if base==p:consumed.add(parts(ref)[0] if parts(ref) else '*')
+                value=deepcopy(values[field])
+                if base==p:consume(ref)
                 if rule['block']=='section' and field=='content' and isinstance(value,str):value=[{'paragraph':value}]
+                if field.endswith('/alt') and value=='':
+                    defer_alt(scope,field,dest,source_pointer,rule['block'],not allow_global)
+                    continue
+                images=embedded_alts(field,value,flags,position)
                 invalid=mapped_value_findings(rule['block'],field,value,item=not allow_global)
                 if invalid:
-                    for suffix,expected in invalid:
-                        issue(source,sections_file,source_pointer+suffix,expected)
-                        findings[-1]['message']='Mapped field omitted: '+expected
+                    omit(source_pointer,invalid)
                     missing_origins[dest]=source_pointer
                     continue
+                if dest in empty_alts or isinstance(value,(dict,list)):finish_alts(dest)
                 origins[dest]=source_pointer
                 try:assign(scope,relative,value)
                 except (ValueError,TypeError) as exc:
                     bad(mapping_base+pointer(field),str(exc));mapping_invalid=True
+                else:
+                    for suffix,image in images.items():
+                        del image['alt']
+                        defer_alt(scope,field+suffix,dest+suffix,source_pointer+suffix,rule['block'],not allow_global)
+            finish_alts(target_base)
         project(rule['fields'],record,p,block,target_pointer,pointer('sections',index,'fields'),True)
         if 'items' in rule:
-            spec=rule['items'];ref=spec['from'];consumed.add(parts(ref)[0] if parts(ref) else '*')
+            spec=rule['items'];ref=spec['from'];consume(ref)
             try:items=lookup(record,ref)
             except KeyError:items=None
             if items is not None:
@@ -158,8 +225,10 @@ def map_sections(mapping_file, sections_file, out):
                         block['items'].append(child)
         document['blocks'].append(block)
         for key,value in record.items():
-            if key not in {'type','variant','version','theme'} and key not in consumed and '*' not in consumed and isinstance(value,(str,int,float,list)) and not isinstance(value,bool):
+            if key not in {'type','variant','version','theme'} and key not in consumed and isinstance(value,(str,int,float,list)) and not isinstance(value,bool):
                 unmapped.append({'pointer':p+pointer(key),'reason':'field not mapped'})
+    finish_alts('')
+    findings=[f for f in findings if f is not None]
     checked,_,_=validate_content(document,out,check_images=False)
     for finding in checked['findings']:
         required=finding['expected'].removeprefix('required field: ')
