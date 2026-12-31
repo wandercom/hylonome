@@ -11,6 +11,7 @@ from ..language.tokens import Tokens, ALIAS, normalize
 from ..storage import parse_json
 
 BASE = 'base'
+MODES = ('light', 'dark')
 VAR = re.compile(r'var\(\s*--([A-Za-z0-9_-]+)\s*(?:,[^()]*)?\)')
 NUMBER = r'-?(?:\d+(?:\.\d+)?|\.\d+)'
 
@@ -61,7 +62,57 @@ def css_value(name, value):
     return None, 'The value is outside the supported token types', False
 
 
-THEME_SCOPE = re.compile(r'[.\[][\w="\'-]*(?:dark|light|theme)[\w="\'-]*\]?')
+THEME_CLASSES = {selector: mode for mode in MODES
+                 for selector in (f'.{mode}', f'.theme-{mode}', f'.{mode}-theme', f'.{mode}-mode')}
+THEME_ATTRIBUTE = re.compile(r'\[\s*((?:data-)?theme|data-(?:color-scheme|mode))'
+                             r'(?:\s*=\s*(["\']?)([\w-]+)\2)?\s*\]')
+COLOR_SCHEME = re.compile(r'\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)')
+
+
+def selector_list(text):
+    """Split only at top-level commas, leaving attribute values and :is() lists intact."""
+    start, depth, quote, escaped = 0, 0, None, False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+        elif char == '\\':
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = None
+        elif char in '"\'':
+            quote = char
+        elif char in '([':
+            depth += 1
+        elif char in ')]' and depth:
+            depth -= 1
+        elif char == ',' and not depth:
+            yield text[start:index].strip()
+            start = index + 1
+    yield text[start:].strip()
+
+
+def css_scope(prelude):
+    """Return (is rule, contexts). A rule with no qualifying selector is a local override."""
+    prelude = prelude.strip().lower()
+    if re.match(r'@theme(?:\s|$)', prelude):
+        return True, {BASE}
+    if re.match(r'@media(?=\s|\()', prelude):
+        return False, set(COLOR_SCHEME.findall(prelude))
+    if prelude.startswith('@'):
+        return False, set()
+    contexts = set()
+    for selector in selector_list(prelude):
+        if selector in {':root', ':host', 'html', 'body', '.theme'}:
+            contexts.add(BASE)
+        elif selector in THEME_CLASSES:
+            contexts.add(THEME_CLASSES[selector])
+        elif match := THEME_ATTRIBUTE.fullmatch(selector):
+            if match[3] in MODES:
+                contexts.add(match[3])
+            elif match[1] in {'theme', 'data-theme'}:
+                contexts.add(BASE)
+    return True, contexts
 
 
 def token_scope(selectors):
@@ -70,11 +121,8 @@ def token_scope(selectors):
     A utility class or a component that sets a custom property is an override in its
     own scope, not a definition of the token.
     """
-    for selector in selectors.split(','):
-        selector = selector.strip()
-        if selector in {':root', ':host', 'html', 'body'} or THEME_SCOPE.fullmatch(selector):
-            return True
-    return selectors.strip().startswith('@theme')
+    rule, contexts = css_scope(selectors)
+    return rule and bool(contexts)
 
 
 def css_tokens(text):
@@ -92,20 +140,21 @@ def css_tokens(text):
         match = re.fullmatch(r'\s*--([A-Za-z0-9_-]+)\s*:\s*(.+?)\s*', buffer, flags=re.S)
         if not match or not stack:
             return
-        rules = [prelude for prelude in stack if not prelude.startswith('@') or prelude.startswith('@theme')]
-        if len(rules) != 1 or not token_scope(rules[0]):
+        rules = [contexts for rule, contexts in stack if rule]
+        if len(rules) != 1 or not rules[0]:
             ignored += 1
             return
         if VAR.fullmatch(match[2]) and VAR.fullmatch(match[2])[1] == match[1]:
             return  # A theme layer re-exporting the property under its own name.
-        # The theme may be named by the rule or by a prefers-color-scheme query around it.
-        scope = ' '.join([rules[0]] + [prelude for prelude in stack if prelude.startswith('@media')]).lower()
-        found.append((match[1], match[2], 'dark' if 'dark' in scope else 'light' if 'light' in scope else BASE, start))
+        # A media query can qualify a token scope, but cannot make a component one.
+        contexts = {name for _, names in stack for name in names}
+        context = 'dark' if 'dark' in contexts else 'light' if 'light' in contexts else BASE
+        found.append((match[1], match[2], context, start))
     for char in text:
         if char == '\n':
             line += 1
         if char == '{':
-            stack.append(buffer.strip())
+            stack.append(css_scope(buffer))
             buffer, start = '', line
         elif char == '}':
             flush()
@@ -176,9 +225,6 @@ def read_css(table, problems, artifact, text, only=()):
                         changed = True
         if not changed:
             break
-
-
-MODES = ('light', 'dark')
 
 
 def read_dtcg(table, problems, artifact, data):
