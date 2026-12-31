@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
-import hashlib
 import json
 import uuid
 from ..storage import inside,identifier,parse_json,read_json,write_json
@@ -18,22 +17,39 @@ def new_id(prefix):return prefix+'-'+uuid.uuid4().hex[:16]
 
 @contextmanager
 def _choice_lock(root):
-    # Keep the session snapshot stable from the first choice read through the append.
+    # Session updates and choice appends must see the same pairs and history.
     with inside(root,'choices.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         yield
 
 
-def write(workspace,state):
+def create(workspace,state):
     root=folder(workspace,state['id'])
     root.mkdir(parents=True,exist_ok=True)
     with _choice_lock(root):
-        write_json(inside(root,'session.json'),state)
+        path=inside(root,'session.json');log=inside(root,'choices.jsonl')
+        if path.exists() or log.exists():raise FileExistsError('Session already exists')
+        write_json(path,state)
+        log.touch(exist_ok=False)
+
+
+@contextmanager
+def locked(workspace,session):
+    """Read after locking and publish only from this snapshot, without relocking."""
+    root=folder(workspace,session)
+    with _choice_lock(root):
+        state=read(workspace,session)
+        def save():write_json(inside(root,'session.json'),state)
+        yield state,effective(_choices(root)),save
 
 
 def choices(workspace,session):
     read(workspace,session)
-    path=inside(folder(workspace,session),'choices.jsonl')
+    return _choices(folder(workspace,session))
+
+
+def _choices(root):
+    path=inside(root,'choices.jsonl')
     if not path.exists():return []
     if path.stat().st_size>MAX_JSON_BYTES:raise ValueError('Choice log exceeds configured JSON limit')
     return [parse_json(line) for line in path.read_text().splitlines() if line.strip()]
@@ -44,7 +60,7 @@ def effective(log):
     return [c for c in log if c['id'] not in superseded]
 
 
-def _preferences(state,active):
+def preferences(state,active):
     result={}
     for choice in active:
         if choice['choice']=='neither':continue
@@ -60,33 +76,27 @@ def _preferences(state,active):
 
 
 def settled(workspace,session):
-    state=read(workspace,session);active=effective(choices(workspace,session))
-    return {'session':session,**_preferences(state,active)}
+    with locked(workspace,session) as (state,active,_):
+        return {'session':session,**preferences(state,active)}
 
 
 def interview(workspace,session,answers):
-    values=validate_values(answers);state=read(workspace,session)
-    fixed=settled(workspace,session)['settled']
-    for dimension,value in values.items():
-        if fixed.get(dimension,{}).get('fixed') and value!=fixed[dimension]['value']:
-            raise ValueError(dimension+' is fixed by Kinbase')
-    state['interview'].update(values);write(workspace,state)
+    values=validate_values(answers)
+    with locked(workspace,session) as (state,active,save):
+        fixed=preferences(state,active)['settled']
+        for dimension,value in values.items():
+            if fixed.get(dimension,{}).get('fixed') and value!=fixed[dimension]['value']:
+                raise ValueError(dimension+' is fixed by Kinbase')
+        state['interview'].update(values);save()
     return {'session':session,'answers':state['interview']}
 
 
 def _validate_offer(state,active,pair_id):
-    from .planning import PLANNING_REVISION
+    from .planning import plan,matches
     answered={c['pair'] for c in active}
     if pair_id in answered:raise ValueError('Pair already chosen; use --supersedes to revise it')
     # Match planning.pair against the locked history without generating a replacement.
-    pair=state['pairs'][pair_id]
-    basis=[c['id'] for c in active]
-    standards_basis=hashlib.sha256(json.dumps(state['resources'].get('kinbase',{}),sort_keys=True).encode()).hexdigest()
-    unsettled=_preferences(state,active)['unsettled']
-    if (pair.get('basis')!=basis or pair.get('planning_revision')!=PLANNING_REVISION
-            or pair.get('standards_basis')!=standards_basis or len(answered)>=state['settings']['round_cap']
-            or pair.get('round')!=len(answered)+1 or not pair.get('dimensions')
-            or any(d not in unsettled for d in pair['dimensions'])):
+    if not matches(state['pairs'][pair_id],plan(state,active)):
         raise ValueError('Stale pair. Request a new comparison.')
 
 
@@ -94,10 +104,8 @@ def choose(workspace,session,pair_id,choice,comment='',supersedes=None):
     if choice not in {'A','B','neither'}:raise ValueError('Choice must be A, B or neither')
     if len(comment)>4000:raise ValueError('Choice comment exceeds 4000 characters')
     root=folder(workspace,session)
-    with _choice_lock(root):
-        state=read(workspace,session)
+    with locked(workspace,session) as (state,active,_):
         if pair_id not in state['pairs']:raise ValueError('Unknown pair')
-        log=choices(workspace,session);active=effective(log)
         if supersedes:
             previous=next((c for c in active if c['id']==supersedes),None)
             if previous is None or previous['pair']!=pair_id:raise ValueError('Supersedes must name an effective choice for this pair')

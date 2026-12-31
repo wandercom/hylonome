@@ -15,8 +15,8 @@ from ..language.tokens import Tokens,is_number
 from ..render import build_preview
 from ..storage import inside,identifier
 from ..vocabulary import load
-from .sessions import read,write,settled
-from .planning import baseline
+from . import sessions
+from .planning import starting_values
 from .theory import language
 
 
@@ -86,22 +86,23 @@ def repair(document,provenance,result,vocabulary):
 
 
 def derive(library,workspace,session,language_id):
-    identifier(language_id);state=read(workspace,session);root=folder(workspace,language_id)
-    if inside(library,'languages',language_id).exists():raise ValueError('Derive needs a new language id')
-    if root.exists() and state.get('draft')!=language_id:raise ValueError('Draft id already exists')
-    from ..kinbase import status,fixed_inputs,fixed_dimensions
-    snapshot=status(library);fixed_inputs(snapshot);fixed_dimensions(snapshot)
-    state['resources']['kinbase']=snapshot;write(workspace,state)
-    values=baseline(workspace,session);preferences=settled(workspace,session)['settled'];vocabulary=load(library)
-    document,provenance,_=language(language_id,vocabulary,values,state['resources'],preferences)
-    write_draft(workspace,language_id,document)
-    from .sessions import folder as session_folder
-    shutil.copytree(inside(session_folder(workspace,session),'assets'),inside(root,'assets'),dirs_exist_ok=True)
-    draft_state={'artifacts':state['artifacts'],'facts':facts(document,values),'views':[],'references':[],
-                 'assets':[],'notes':[{'rule':'generate-input','message':note['message']} for note in state['resources'].get('notes',[])],
-                 'mapping':'heuristic','standards':state['resources'].get('kinbase',{}).get('standards','unknown'),'generation':{'session':session,'values':values,'repairs':[],'check_status':'pending'}}
-    write_document(root/'provenance.json',provenance);write_document(root/'questions.json',[])
-    write_document(root/'state.json',draft_state);state['draft']=language_id;write(workspace,state)
+    identifier(language_id);root=folder(workspace,language_id)
+    with sessions.locked(workspace,session) as (state,active,save):
+        if inside(library,'languages',language_id).exists():raise ValueError('Derive needs a new language id')
+        if root.exists() and state.get('draft')!=language_id:raise ValueError('Draft id already exists')
+        from ..kinbase import status,fixed_inputs,fixed_dimensions
+        snapshot=status(library);fixed_inputs(snapshot);fixed_dimensions(snapshot)
+        state['resources']['kinbase']=snapshot;save()
+        preferences=sessions.preferences(state,active)['settled']
+        values=starting_values(state,preferences);vocabulary=load(library)
+        document,provenance,_=language(language_id,vocabulary,values,state['resources'],preferences)
+        write_draft(workspace,language_id,document)
+        shutil.copytree(inside(sessions.folder(workspace,session),'assets'),inside(root,'assets'),dirs_exist_ok=True)
+        draft_state={'artifacts':state['artifacts'],'facts':facts(document,values),'views':[],'references':[],
+                     'assets':[],'notes':[{'rule':'generate-input','message':note['message']} for note in state['resources'].get('notes',[])],
+                     'mapping':'heuristic','standards':snapshot.get('standards','unknown'),'generation':{'session':session,'values':values,'repairs':[],'check_status':'pending'}}
+        write_document(root/'provenance.json',provenance);write_document(root/'questions.json',[])
+        write_document(root/'state.json',draft_state);state['draft']=language_id;save()
     for iteration in range(state['settings']['repair_iterations']+1):
         write_draft(workspace,language_id,document)
         write_document(root/'provenance.json',complete(document,provenance,state['artifacts']))
