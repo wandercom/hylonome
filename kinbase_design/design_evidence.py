@@ -49,7 +49,13 @@ def records(workspace, artifact):
                 'evidence_kind':kind}
         if node:origin['node_id']=node
         if comment_id:origin['comment_id']=comment_id
-        origin['time_basis']='observed' if observed else ('source-modified' if modified else 'capture-fallback')
+        if observed:
+            updated_at,basis=observed,'observed'
+        elif kind in ('node-values','render-reference') and modified:
+            updated_at,basis=modified,'source-modified'
+        else:
+            updated_at,basis=meta['created'],'capture-fallback'
+        origin['time_basis']=basis
         # The extractor, not a typed comment author name, owns this observation.
         payload={'source':origin,'statement':statement,'author_kind':'agent'}
         # Identity follows the source observation, not its changing contents.
@@ -57,7 +63,7 @@ def records(workspace, artifact):
         identity={key:origin[key] for key in ('kind','file_key','evidence_kind','node_id','comment_id') if key in origin}
         digest=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
         result.append({'schema':'design-evidence/1','id':digest,**payload,
-                       'updated_at':observed or modified or meta['created'],
+                       'updated_at':updated_at,
                        'evidence_refs':['figma:'+str(source['file_key'])+':'+str(version or 'live')+('#'+str(node) if node else ''),artifact]})
     tokens=parse_json(read_member(workspace,artifact,'tokens.json'))
     for group in tokens.values():
