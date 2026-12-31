@@ -1,10 +1,38 @@
 """Unicode separators in local review text belong to the decision, even in an existing log (B20)."""
 
+from functools import partial
 import json
+import subprocess
 
 import pytest
 
 from tests.test_m5_meaning import CORPUS, by_subject, corpus, meaning  # noqa: F401 (fixture)
+
+
+@pytest.fixture
+def library(library):
+    # Apply the same timeout policy to corpus setup and every review command.
+    library.cli = partial(library.cli, timeout=None)
+    return library
+
+
+def test_corpus_setup_and_review_run_without_timeouts(library, request, monkeypatch):
+    run = subprocess.run
+    timeouts = []
+
+    def record_timeout(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return run(*args, **kwargs)
+
+    # Observe both artifact imports and discovery before exercising the review commands.
+    monkeypatch.setattr(subprocess, "run", record_timeout)
+    request.getfixturevalue("corpus")
+    chosen = meaning(library, "choose", CORPUS, "css.text-primary", "--author", "Reviewer", "--accept",
+                     "--note", "Soft\u2028sky")
+    shown = by_subject(meaning(library, "show", CORPUS))["css.text-primary"]
+    defined = meaning(library, "define", "css.text-primary", "--corpus", CORPUS)
+    assert shown["decisions"] == defined["decisions"] == chosen["decisions"]
+    assert timeouts and all(timeout is None for timeout in timeouts), timeouts
 
 
 def test_accept_keeps_the_line_separator_in_the_note(library, corpus):
@@ -44,6 +72,12 @@ def test_colour_choice_keeps_the_next_line_character_in_the_author(library, corp
 @pytest.fixture
 def decision_log(library, corpus):
     return library.workspace / "meaning" / CORPUS / "decisions.jsonl"
+
+
+def test_a_separator_alone_is_not_an_author(library, decision_log):
+    result = meaning(library, "choose", CORPUS, "css.text-primary", "--author", "\u0085", "--accept", code=2)
+    assert result == {"error": "A decision needs an author"}
+    assert not decision_log.exists()
 
 
 def test_correction_extends_a_literal_unicode_log_and_links_to_the_same_token(library, decision_log):
