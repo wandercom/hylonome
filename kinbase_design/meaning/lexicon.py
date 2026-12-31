@@ -39,14 +39,17 @@ ROLE_WORDS = {
     'label': {'label'},
     'caption': {'caption'},
 }
+TYPE_PROPERTY_WORDS = {
+    'font-size': {'text', 'font', 'type', 'size'},
+    'font-family': {'text', 'font', 'type', 'family'},
+}
 DIMENSION_FAMILIES = (
     ('breakpoint', {'breakpoint', 'screen'}),
     ('border-radius', {'radius', 'radii', 'rounded', 'corner'}),
     ('space', {'space', 'spacing', 'gap', 'padding', 'margin', 'inset'}),
     ('letter-spacing', {'tracking', 'letter'}),
     ('line-height', {'leading'}),
-    ('font-size', {'text', 'font', 'type', 'size', 'title', 'heading', 'display', 'subtitle', 'body',
-                   'caption', 'label', 'subtext'}),
+    ('font-size', TYPE_PROPERTY_WORDS['font-size'] | set(ROLE_WORDS) | {'heading', 'display'}),
 )
 # Families with no Vocabulary role or closed-set property. Each is a recorded gap,
 # and widening the Vocabulary for one is a Vocabulary version decision.
@@ -207,7 +210,16 @@ def propose(path, token_type, siblings=()):
             basis.append(word)
         elif meaning['property'] == 'font-size':
             flags.append('scale-step-without-role')
-    unread = [word for word in words if word not in basis and not word.isdigit()] if token_type == 'color' else []
+    unread = []
+    property_words = TYPE_PROPERTY_WORDS.get(meaning['property'])
+    if token_type == 'color' or property_words:
+        known = set(basis)
+        if property_words:
+            # Count both words in "text-size" or "font-family" and aliases of the matched role and state.
+            known.update(property_words, ROLE_WORDS.get(meaning.get('role'), ()))
+            if state:
+                known.update(STATE_WORDS[state], state.split('-'))
+        unread = [word for word in words if word not in known and not word.isdigit()]
     if unread:
         # A qualifier the heuristic did not understand ("sidebar", "tooltip") is a doubt.
         flags.append('unread-words')
