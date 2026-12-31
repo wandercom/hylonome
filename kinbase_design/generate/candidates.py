@@ -34,9 +34,11 @@ def _complete(target,vocabulary,document):
             packages.add(detail['file'])
     for name in packages:
         package='assets/'+name
-        if not present(package):return False
-        with (target/package).open('rb') as stream:
-            if 'sha256/'+hashlib.file_digest(stream,'sha256').hexdigest()!=name:return False
+        try:
+            if not present(package):return False
+            with (target/package).open('rb') as stream:
+                if 'sha256/'+hashlib.file_digest(stream,'sha256').hexdigest()!=name:return False
+        except OSError:return False
     return True
 
 

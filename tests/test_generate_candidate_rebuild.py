@@ -1,5 +1,6 @@
 """M3: reopening a generated candidate repairs missing files at the original hash."""
 
+from pathlib import Path
 import shutil
 
 import pytest
@@ -114,3 +115,59 @@ def test_interview_restores_preview_logo_without_changing_sources_or_choices(
     assert tree_hashes(reading_room / "assets") == assets
     assert tree_hashes(library.workspace / "artifacts") == originals
     assert log_bytes(reading_room) == history
+
+
+def deny_cached_access(monkeypatch, packaged, operation, error):
+    # Limit the failure to the old file, even when the test runner is privileged.
+    cached_inode = packaged.stat().st_ino
+    original_stat = Path.stat
+    original_operation = getattr(Path, operation)
+
+    def read_file(path, *args, **kwargs):
+        if path == packaged and original_stat(path).st_ino == cached_inode:
+            raise error("Unreadable cached package")
+        return original_operation(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, operation, read_file)
+    with pytest.raises(error, match="Unreadable cached package"):
+        getattr(packaged, operation)()
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "linked", "unreadable", "stat-error"])
+def test_interview_restores_logo_package_with_preview_intact(
+        generate_app, library, reading_room, monkeypatch, damage):
+    session = reading_room.name
+    candidate = interview_shape(library, session)
+    directory = candidate_directory(library, session, candidate)
+    document = read_json(directory / "working.json")
+    variant = document["assets"]["sample-logo"]["variants"]["primary"]
+    source = confined(reading_room / "assets", variant["file"])
+    packaged = confined(directory / "assets", variant["file"]).resolve()
+    preview = confined(directory, "assets/sample-logo-primary.svg")
+    original = source.read_bytes()
+    assert original
+    assert packaged.read_bytes() == original
+
+    if damage in {"missing", "linked"}:
+        packaged.unlink()
+        if damage == "linked":
+            packaged.symlink_to(source)
+    elif damage == "empty":
+        packaged.write_bytes(b"")
+    elif damage == "unreadable":
+        deny_cached_access(monkeypatch, packaged, "open", PermissionError)
+    else:
+        deny_cached_access(monkeypatch, packaged, "stat", OSError)
+
+    assert all((directory / name).is_file() for name in ("specimen.json", "sample.html", "swatch.html"))
+    assert preview.read_bytes() == original
+    response = request(generate_app, f"/generate/{session}/interview")
+    assert response["status"] == 200, response["body"]
+    assert f'/generate/{session}/candidates/{candidate["hash"]}/shape.html'.encode() in response["body"]
+    assert candidate_directory(library, session, candidate) == directory
+    assert read_json(directory / "values.json") == candidate["values"]
+    assert not packaged.is_symlink()
+    assert packaged.read_bytes() == original
+    assert preview.read_bytes() == original
+    assert source.read_bytes() == original
+    assert expected_hash(read_json(directory / "working.json")) == candidate["hash"]
