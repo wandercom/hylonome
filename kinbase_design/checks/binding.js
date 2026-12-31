@@ -3,12 +3,19 @@
   const box=e=>e.getBoundingClientRect();
   const block=e=>visible(e)&&getComputedStyle(e).display!=='inline'&&
     !!(e.textContent.trim()||e.matches('img,input,textarea,select,video,canvas')||e.querySelector('img,input,textarea,select,video,canvas'));
+  const contents=e=>getComputedStyle(e).display==='contents';
+  const blocks=parent=>[...parent.children].flatMap(child=>{
+    if(contents(child))return blocks(child);
+    return block(child)?[child]:[];
+  });
   for(const h of all.filter(e=>(/^H[1-6]$/.test(e.tagName)||e.getAttribute('role')==='heading')&&block(e))){
     const owner=h.closest('[data-kd-construct]');let current=h,previous=null,next=null;
-    while(current.parentElement){
-      const parent=current.parentElement,siblings=[...parent.children].filter(block),index=siblings.indexOf(current);
+    for(let parent=h.parentElement;parent&&current!==owner;parent=parent.parentElement){
+      // Keep looking for the same child when its parent has no box of its own.
+      if(parent!==owner&&contents(parent))continue;
+      const siblings=blocks(parent),index=siblings.indexOf(current);
       if(index>=0){previous??=siblings[index-1]||null;next??=siblings[index+1]||null;}
-      if(previous&&next||parent===owner)break;
+      if(previous&&next)break;
       current=parent;
     }
     if(!previous||!next)continue;
