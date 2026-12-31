@@ -98,11 +98,17 @@ def tokens_from(document, required_nodes=()):
         for field, name in (('fontSize', 'type_size'),):
             if isinstance(style.get(field), (int, float)):
                 values[name] = {'$type': 'dimension', '$value': str(style[field])+'px'}
+        # A weight can appear separately for the same ID. Keep the original group's measurements and name.
+        previous = tokens.get(key, {})
         weight = style.get('fontWeight')
         if isinstance(weight, (int, float)) and not isinstance(weight, bool) and 1 <= weight <= 1000:
+            if not values:
+                values = previous
             values['font_weight'] = {'$type': 'fontWeight', '$value': weight}
+        elif values and 'font_weight' in previous:
+            values['font_weight'] = previous['font_weight']
         if values:
-            values['$extensions'] = {'figma': {'nodeId': node_id, 'name': node.get('name', '')}}
+            values.setdefault('$extensions', {'figma': {'nodeId': node_id, 'name': node.get('name', '')}})
             tokens[key] = values
     if missing:
         raise ValueError('Figma response lacks requested source nodes: ' + ', '.join(sorted(missing)))

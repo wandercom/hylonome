@@ -1,13 +1,15 @@
 """Offline Figma text measurements through snapshot, draft and evidence export."""
 
 import json
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from kinbase_design.artifacts.bundle import metadata, read_member
 from kinbase_design.design_evidence import export
 from kinbase_design.figma import snapshot, tokens_from
-from tests.support import pointer_value
+from tests.support import LibraryCase, pointer_value
 from tests.test_content_evidence_export import SyntheticFigma, records
 
 
@@ -48,13 +50,51 @@ def test_weight_alone_is_one_observed_node_without_inferred_styles(tmp_path):
     assert measurements(group) == [("fontWeight", 375)]
 
 
-def test_draft_preserves_node_specific_weights_and_source_locations(library):
+@pytest.mark.parametrize("weight_first", [True, False], ids=["weight-first", "weight-last"])
+def test_weight_only_entry_preserves_other_measurements_for_the_same_node(tmp_path, weight_first):
+    title = text_node("4:2")
+    title["name"] = "Heading"
+    title["fills"] = [{"type": "SOLID", "color": {"r": 0, "g": 0.5, "b": 1}}]
+    weight = {"id": "4:2", "type": "TEXT", "style": {"fontWeight": 650}}
+    api = SyntheticFigma(version="31")
+    api.file["document"]["children"] = [weight, title] if weight_first else [title, weight]
+    result = snapshot(tmp_path, "quartz", "31", api)
+    assert result["observed_token_groups"] == 1
+    group, = json.loads(read_member(tmp_path, result["artifact"], "tokens.json")).values()
+    assert measurements(group) == [("color", "#0080ffff"), *FAMILY_AND_SIZE, ("fontWeight", 650)]
+    assert group["$extensions"]["figma"] == {"nodeId": "4:2", "name": "Heading"}
+
+
+@pytest.fixture
+def draft_library(library, monkeypatch):
+    # draft passes an explicit timeout and validates through a second LibraryCase.
+    cli = LibraryCase.cli
+
+    def untimed_cli(case, *args, **kwargs):
+        if case.workspace == library.workspace:
+            kwargs["timeout"] = None
+        return cli(case, *args, **kwargs)
+
+    monkeypatch.setattr(LibraryCase, "cli", untimed_cli)
+    return library
+
+
+@pytest.mark.parametrize("delayed", [None, "draft", "validate"], ids=["control", "slow-draft", "slow-validate"])
+def test_draft_preserves_node_specific_weights_and_source_locations(draft_library, monkeypatch, delayed):
     from tests.m2_support import draft, provenance_at, read_json, token_values
 
+    def run_command(command, **kwargs):
+        # Model each CLI step outlasting a deadline without sleeping or timing it.
+        if delayed in command and str(draft_library.workspace) in command and kwargs.get("timeout") is not None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return subprocess.run(command, **kwargs)
+
+    if delayed:
+        monkeypatch.setattr("tests.support.subprocess", SimpleNamespace(run=run_command))
     expected = {"8:1": 400, "8:2": 700}
-    artifact, tokens = pull(library.workspace, text_node("8:1", fontWeight=400),
+    artifact, tokens = pull(draft_library.workspace, text_node("8:1", fontWeight=400),
                             text_node("8:2", fontWeight=700))
-    root, document, _ = draft(library, [artifact], "quartz")
+    root, document, _ = draft(draft_library, [artifact], "quartz")
     provenance = read_json(root / "provenance.json")
     for key, group in tokens.items():
         node_id = group["$extensions"]["figma"]["nodeId"]
