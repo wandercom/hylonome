@@ -1,5 +1,6 @@
 """Assign a level from facts, then check what was shown, where, and what it cost."""
 from datetime import datetime
+from decimal import MAX_PREC, Decimal, localcontext
 from pathlib import Path
 import re
 from ..findings import Finding, location, pointer
@@ -16,14 +17,45 @@ STEP_STATES = ('done', 'doing', 'next')
 ID_RULE = 'letters, digits and . _ : / # -, starting with a letter or digit'
 
 
+def clock_start(value):
+    """Skip the calendar or week date and the one character separating it from the time."""
+    if value[4] == 'W':
+        # In a basic week date the weekday is optional. If the separator is also a
+        # digit, fromisoformat leaves pairs of digits for the clock.
+        end = re.match(r'[0-9]{4}W[0-9]+', value).end()
+        return end + 1 if end <= 8 else 8 + end % 2
+    if value[4:6] == '-W' and (value[8] != '-' or value[10] in '0123456789'):
+        return 9
+    return 11 if value[4] == '-' else 9
+
+
+def fraction(clock, microsecond):
+    """Keep any digits beyond those retained by datetime, on the clock or its offset."""
+    # Besides a point or comma, fromisoformat accepts HHMMSSfff and HH:MM:SS:fff.
+    match = re.match(r'(?:[0-9:]+[.,]|[0-9]{6}|(?:[0-9]{2}:){3})([0-9]+)', clock)
+    if match and (microsecond is None or len(match[1]) > 6):
+        return Decimal('0.' + match[1])
+    return Decimal(microsecond).scaleb(-6) if microsecond else 0
+
+
 def moment(value, name):
+    """Exact seconds on a common UTC timeline, including digits past microseconds."""
     try:
         parsed = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValueError(f'{name} must be an ISO 8601 time') from None
     if parsed.tzinfo is None:
         raise ValueError(f'{name} must carry a time zone')
-    return parsed
+    zone = max(value.rfind(mark) for mark in '+-Z')
+    seconds = parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60 + parsed.second
+    with localcontext(prec=MAX_PREC):
+        local = seconds + fraction(value[clock_start(value):zone], parsed.microsecond)
+        if value[zone] == 'Z':
+            return local
+        # fromisoformat treats offsets of less than a second as UTC.
+        offset = abs(parsed.utcoffset())
+        total = offset.seconds + fraction(value[zone+1:], offset.microseconds if offset else None)
+        return local - total if value[zone] == '+' else local + total
 
 
 def is_id(value):
@@ -88,10 +120,15 @@ def level_of(contract, item, at):
     if ask:
         if ask['state'] != 'open':
             return 'record'
-        by, window = loss_time(ask), contract['limits']['now_within_hours'] * 3600
-        if by and by <= at:
+        by = loss_time(ask)
+        if by is None:
+            return 'can-wait'
+        if by <= at:
             return 'record'  # What would be lost is already lost, so nothing here is worth an interruption.
-        return 'now' if by and says(ask['loss'].get('what')) and (by - at).total_seconds() <= window else 'can-wait'
+        hours = contract['limits']['now_within_hours']
+        with localcontext(prec=MAX_PREC):
+            window = (Decimal(str(hours)) if isinstance(hours, float) else hours) * 3600
+            return 'now' if says(ask['loss'].get('what')) and by - at <= window else 'can-wait'
     if item.get('replies_to'):
         return 'reply'
     return 'news' if says(item.get('changes')) else 'record'
@@ -121,12 +158,22 @@ def repeated(placed):
 
     The answered one stands, then the most urgent, then the oldest, so a repeat never hides a loss.
     """
-    asks = [item for _, item in placed if item.get('ask') and item['ask']['state'] in {'open', 'answered'}]
-    standing, again = {}, {}
-    for item in sorted(asks, key=lambda item: item['ask']['state'] != 'answered'):
-        decision = item['ask'].get('decision')
-        if is_id(decision) and standing.setdefault(decision.casefold(), item) is not item:
-            again[id(item)] = standing[decision.casefold()]['id']
+    def priority(pair):
+        level, item = pair
+        ask = item['ask']
+        return (ask['state'] != 'answered', contracts.LEVELS.index(level),
+                loss_time(ask) if level == 'now' else None, moment(item['at'], 'at'))
+
+    decisions = {}
+    for level, item in placed:
+        ask = item.get('ask')
+        if ask and ask['state'] in {'open', 'answered'} and is_id(ask.get('decision')):
+            decisions.setdefault(ask['decision'].casefold(), []).append((level, item))
+    again = {}
+    for asks in decisions.values():
+        if len(asks) > 1:
+            _, standing = min(asks, key=priority)
+            again.update({id(item): standing['id'] for _, item in asks if item is not standing})
     return again
 
 
@@ -293,7 +340,7 @@ def assess(contract, feed, file='feed.json'):
         if ask and ask['state'] == 'open':
             if ask.get('loss') and not says(ask['loss'].get('what')):
                 add('loss', [*at, 'ask', 'loss', 'what'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
-            if ask.get('loss') and loss_time(ask) <= moment(feed['at'], 'at'):
+            if ask.get('loss') and level == 'record':
                 add('loss-elapsed', [*at, 'ask', 'loss', 'by'], 'a time still to come, or the ask closed as expired',
                     'The loss has happened. Close the ask, and open a new one only if something can still be saved.')
             answer_findings(contract, ask, [*at, 'ask'], add)
