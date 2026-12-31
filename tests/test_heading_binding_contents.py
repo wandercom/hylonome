@@ -29,8 +29,9 @@ def check_hero(page, library, language):
             {extra}
           </style>
           <section data-kd-construct="hero">{markup}</section>""")
-        # Measure the three named slots directly, independent of sibling traversal.
-        previous, heading, following = [slot.bounding_box() for slot in page.locator("[data-kd-slot]").all()]
+        # Measure the three hero slots directly, independent of sibling traversal.
+        slots = page.locator('[data-kd-slot^="hero."]').all()
+        previous, heading, following = [slot.bounding_box() for slot in slots]
         assert heading["y"] - previous["y"] - previous["height"] == before
         assert following["y"] - heading["y"] - heading["height"] == after
         observed = observe(page, vocabulary)["composition"]
@@ -86,6 +87,41 @@ def test_hidden_paragraph_before_wrapped_following_block_is_ignored(check_hero):
     hidden = "<p hidden>Hidden note.</p>"
     _, findings = check_hero(f"{EYEBROW}{TITLE}{hidden}<div>{BODY}</div>", 6, 10)
     assert_violation(findings, 6, 10)
+
+
+@pytest.mark.parametrize("display", ["contents", "flex"])
+def test_nested_card_contributes_only_its_own_box(check_hero, page, display):
+    card = '<article data-kd-construct="card"><h2 data-kd-slot="card.title">The orchard</h2></article>'
+    bindings, findings = check_hero(f"{EYEBROW}{TITLE}{card}{BODY}", 8, 24, f"""
+        article {{display:{display}}}
+        h2 {{margin:4px 0 0; line-height:20px}}
+        [data-kd-slot="hero.body"] {{margin-top:0}}
+    """)
+    heading = page.locator('[data-kd-slot="hero.title"]').bounding_box()
+    inner = page.locator('[data-kd-slot="card.title"]').bounding_box()
+    assert inner["y"] - heading["y"] - heading["height"] == 4
+    assert len(bindings) == 1, bindings
+    if display == "contents":
+        assert_violation(findings, 8, 24)
+    else:
+        assert bindings[0]["next"] == "card", bindings
+        assert bindings[0]["after"] == 0, bindings
+        assert not findings, findings
+
+
+def test_boxless_card_before_heading_keeps_its_own_neighbors(check_hero):
+    card = ('<article data-kd-construct="card"><p data-kd-slot="card.eyebrow">Field notes</p>'
+            '<h2 data-kd-slot="card.title">The orchard</h2><p data-kd-slot="card.body">New buds.</p></article>')
+    bindings, findings = check_hero(f"{EYEBROW}<div>{card}</div>{TITLE}{BODY}", 72, 8, """
+        [data-kd-slot="hero.eyebrow"] {margin-bottom:0}
+        article {display:contents}
+        h2 {margin:8px 0 4px; line-height:20px}
+    """)
+    assert [(b["target"], b["previous"], b["next"], b["before"], b["after"]) for b in bindings] == [
+        ("card.title", "card.eyebrow", "card.body", 8, 4),
+        ("hero.title", "hero.eyebrow", "hero.body", 72, 8),
+    ]
+    assert not findings, findings
 
 
 @pytest.mark.parametrize("display", ["flex", "contents"])

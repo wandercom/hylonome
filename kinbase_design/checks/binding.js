@@ -5,7 +5,8 @@
     !!(e.textContent.trim()||e.matches('img,input,textarea,select,video,canvas')||e.querySelector('img,input,textarea,select,video,canvas'));
   const contents=e=>getComputedStyle(e).display==='contents';
   const blocks=parent=>[...parent.children].flatMap(child=>{
-    if(contents(child))return blocks(child);
+    // A nested construct can contribute its own box, never its internal blocks.
+    if(contents(child))return child.hasAttribute('data-kd-construct')?[]:blocks(child);
     return block(child)?[child]:[];
   });
   for(const h of all.filter(e=>(/^H[1-6]$/.test(e.tagName)||e.getAttribute('role')==='heading')&&block(e))){
