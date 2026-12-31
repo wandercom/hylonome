@@ -1,5 +1,6 @@
 """Complete value provenance and deliberate redaction at the library boundary."""
 from copy import deepcopy
+from functools import cache
 import re
 from ..findings import pointer
 
@@ -93,7 +94,26 @@ def shared(provenance):
 
 
 def inspect_sources(workspace,provenance):
+    from ..artifacts.bundle import member_name,metadata
     from ..storage import inside,identifier
+
+    def stored(path):
+        # A link to another file cannot replace an erased original.
+        return path.resolve()==path and path.is_file()
+
+    @cache
+    def available(ref):
+        try:
+            folder=inside(workspace,'artifacts')/identifier(ref)
+            if not stored(folder/'metadata.json'):return False
+            meta=metadata(workspace,ref)
+            if not isinstance(meta,dict):return False
+            if 'members' not in meta:return stored(folder/'original')
+            members=meta['members']
+            return isinstance(members,dict) and all(stored(folder/member_name(name)) for name in members)
+        except (OSError,ValueError,RuntimeError):
+            return False
+
     def artifacts(entry):
         found=[]
         if isinstance(entry,dict):
@@ -104,7 +124,7 @@ def inspect_sources(workspace,provenance):
     entries=[]
     for path,entry in provenance.items():
         refs=artifacts(entry)
-        present=all(inside(workspace,'artifacts',identifier(ref),'metadata.json').is_file() for ref in refs)
+        present=all(available(ref) for ref in refs)
         entries.append({'pointer':path,**entry,'status':'source removed' if refs and not present else 'source available' if refs else entry['kind']})
     return entries
 
