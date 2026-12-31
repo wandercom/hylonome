@@ -69,7 +69,11 @@
     "disclaimers": ["nothing needs you", "nothing for you to do", "no action needed", "no action required",
                     "no need to read", "you can ignore this", "just so you know"],
     "asks_in_prose": ["waiting for you", "waiting on you", "needs your", "should i "],
-    "typed_answers": ["reply yes", "reply with", "answer with", "say go", "type yes", "type the number"],
+    "typed_answers": ["reply yes", "reply with", "answer with", "say go", "type yes", "type the number",
+                      "reply 'yes'", "reply \"yes\"", "reply ‘yes’", "reply “yes”",
+                      "reply 'no'", "reply \"no\"", "reply ‘no’", "reply “no”",
+                      "type 'yes'", "type \"yes\"", "type ‘yes’", "type “yes”",
+                      "type 'no'", "type \"no\"", "type ‘no’", "type “no”"],
     "vague_labels": ["yes", "no", "ok", "okay", "confirm", "submit", "continue", "proceed"]
   }
 }
