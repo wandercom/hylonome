@@ -98,6 +98,9 @@ def tokens_from(document, required_nodes=()):
         for field, name in (('fontSize', 'type_size'),):
             if isinstance(style.get(field), (int, float)):
                 values[name] = {'$type': 'dimension', '$value': str(style[field])+'px'}
+        weight = style.get('fontWeight')
+        if isinstance(weight, (int, float)) and not isinstance(weight, bool) and 1 <= weight <= 1000:
+            values['font_weight'] = {'$type': 'fontWeight', '$value': weight}
         if values:
             values['$extensions'] = {'figma': {'nodeId': node_id, 'name': node.get('name', '')}}
             tokens[key] = values
