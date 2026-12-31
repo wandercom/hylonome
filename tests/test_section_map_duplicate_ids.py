@@ -1,5 +1,7 @@
 """Repeated block IDs are omitted and reported at the original source fields."""
+from functools import partial
 import json
+import subprocess
 
 from tests.content_support import content_findings, content_library, render_result, save_content
 from tests.test_content_hooks_mapping import mapping_document
@@ -54,7 +56,16 @@ def test_case_sensitive_ids_report_each_later_duplicate(content_library, tmp_pat
     assert_id_omissions(report, tmp_path / "sections.json", sections, ["/2/anchor", "/3/anchor"])
 
 
-def test_unmatched_record_preserves_source_index_and_valid_output(content_library, tmp_path):
+def test_unmatched_record_preserves_source_index_and_valid_output(content_library, tmp_path, monkeypatch):
+    run = subprocess.run
+    timeouts = []
+
+    def record_timeout(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return run(*args, **kwargs)
+
+    # Observe both real CLI calls without timing them.
+    monkeypatch.setattr(subprocess, "run", record_timeout)
     sections = [{"type": "unknown", "variant": "aside", "anchor": "grove"},
                 {"type": "prose", "heading": "Birch", "anchor": "grove"},
                 {"type": "prose", "heading": "Maple", "anchor": "grove"}]
@@ -65,6 +76,7 @@ def test_unmatched_record_preserves_source_index_and_valid_output(content_librar
     out = tmp_path / "mapped.json"
     report = content_library.json("map-sections", "--mapping", map_file, "--sections", sections_file,
                                   "--out", out, code=0, timeout=None)
+    assert timeouts == [None]
     assert report["blocks"] == 2
     assert report["unmapped"] == [
         {"pointer": "/0", "type": "unknown", "variant": "aside", "reason": "no matching rule"}]
@@ -72,4 +84,7 @@ def test_unmatched_record_preserves_source_index_and_valid_output(content_librar
     assert content["blocks"] == [{"type": "section", "title": "Birch", "id": "grove"},
                                  {"type": "section", "title": "Maple"}]
     assert_id_omissions(report, sections_file, sections, ["/2/anchor"])
+    # render_result uses the library's CLI default and has no timeout parameter.
+    monkeypatch.setattr(content_library, "cli", partial(content_library.cli, timeout=None))
     render_result(content_library, out, tmp_path / "page")
+    assert timeouts == [None, None]
