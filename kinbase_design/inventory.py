@@ -79,22 +79,39 @@ class Treatment:
 
     def bound_assets(self):
         bindings = set()
-        for component in self.doc.get('components',{}).values():
-            for binding in component.get('assets',{}).values():
+
+        def values(group):
+            return group.values() if isinstance(group,dict) else ()
+
+        def background(props):
+            if not isinstance(props,dict):return
+            raw=props.get('background-image')
+            if isinstance(raw,str) and raw.startswith('asset:') and raw.count(':')==2:
+                bindings.add(tuple(raw.split(':')[1:]))
+
+        def treatment(entry):
+            if not isinstance(entry,dict):return
+            background(entry.get('properties'))
+            for props in values(entry.get('states')):background(props)
+
+        # Only the property maps handled by Validator.properties can bind backgrounds.
+        for emphases in values(self.doc.get('roles')):
+            for props in values(emphases):background(props)
+        for component in values(self.doc.get('components')):
+            if not isinstance(component,dict):continue
+            for binding in values(component.get('assets')):
                 if isinstance(binding,str) and binding.count(':')==1:bindings.add(tuple(binding.split(':')))
+            treatment(component)
+            for slot in values(component.get('slots')):treatment(slot)
+            for props in values(component.get('parts')):background(props)
+        overrides=self.doc.get('overrides',[])
+        if isinstance(overrides,list):
+            for override in overrides:
+                if isinstance(override,dict):background(override.get('properties'))
         for name,node in self.tokens.nodes.items():
             if node['$type']=='fontFamily':
                 asset = self.tokens.font_asset(name)
                 bindings.update((asset,variant) for variant in self.doc.get('assets',{}).get(asset,{}).get('variants',{}))
-        def backgrounds(value):
-            if isinstance(value,dict):
-                raw=value.get('background-image')
-                if isinstance(raw,str) and raw.startswith('asset:') and raw.count(':')==2:
-                    bindings.add(tuple(raw.split(':')[1:]))
-                for child in value.values():backgrounds(child)
-            elif isinstance(value,list):
-                for child in value:backgrounds(child)
-        backgrounds(self.doc)
         packaged={}
         def present(detail):
             if not isinstance(detail,dict):return False
