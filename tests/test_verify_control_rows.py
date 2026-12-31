@@ -91,9 +91,10 @@ def check_split(measured):
 
 
 def check_states(measured):
-    # Accept an explicit tally or nine named items with their individual live states.
-    if {9, 3, 6} <= numbers(measured):
-        return
+    assert measured["item_count"] == 9
+    assert measured["on_count"] == 3 and measured["off_count"] == 6
+    assert [item["name"] for item in measured["items"]] == NAMES
+    assert all(item["checked"] is (i < 3) for i, item in enumerate(measured["items"]))
     for items in arrays(measured):
         if len(items) != 9 or not all(isinstance(item, dict) for item in items):
             continue
@@ -246,6 +247,7 @@ def test_clipping_counts_even_switches_wholly_outside_the_row(library, language,
         assert [0, 720, inner, 40] in boxes
         assert all([i * (size + 8), 720, size, 40] in boxes for i in range(9))
         assert {inner, required, excess} <= numbers(row["measured"]), row
+        assert row["measured"]["overflow"] == "clipped", row
         assert re.search("clip|hidden", overflow_description(finding, row)), row
 
 
@@ -315,6 +317,7 @@ def test_scrolling_links_have_their_own_overflow_review_beside_picks(library, la
         group = page.locator(row["target"])
         assert group.evaluate("e=>[e.id,e.clientWidth,e.scrollWidth]") == ["trails", 240, 280]
         assert {240, 280, 40} <= numbers(row["measured"]), row
+        assert row["measured"]["overflow"] == "scrolling", row
         assert re.search("scroll|auto", overflow_description(overflow, row)), row
 
 
@@ -340,6 +343,163 @@ def test_fractional_excess_must_exceed_tolerance_at_a_custom_width(library, lang
     assert row_findings(report) == [finding]
     assert page.locator(finding["target"]).get_attribute("aria-label") == "Cedar"
     assert {240, 241, 1} <= numbers(finding["measured"])
+
+
+def summarize_view(view):
+    from kinbase_design.verify.first_view import summarize
+
+    summary = {}
+    findings = summarize([{"page": "vemli", "_first_view": view}], summary)
+    return {"summary": summary, "findings": findings}
+
+
+def inspect_groups(page, tmp_path, groups, css):
+    path = site(tmp_path, f"<main>{groups}{PARAGRAPH}</main>", extra=f"<style>{css}</style>")
+    observe(page, path, 640)
+    return summarize_view(capture_structure(page)["firstView"])
+
+
+@pytest.mark.parametrize("spacing", ["normal", "2px"])
+def test_space_between_inline_buttons_is_lost_at_wrap_but_required_to_fit(tmp_path, page, spacing):
+    groups = """<div aria-label="Trails"><button>Dew</button> <button>Mist</button></div>
+                <div aria-label="Joined"><button>Dew</button><button>Mist</button></div>
+                <div aria-label="Wide"><button>Dew</button>   <button>Mist</button></div>
+                <div aria-label="Break"><button>Dew</button> <br><button>Mist</button></div>"""
+    report = inspect_groups(page, tmp_path, groups, f"""
+      div {{width:120px; word-spacing:{spacing}}}
+      div[aria-label=Wide] {{width:180px}}
+      button {{display:inline-block; width:60px}}
+    """)
+    rows = {row["name"]: row for row in report["summary"]["first_view"]["vemli"]["640"]["rows"]}
+    assert [rows[name]["line_count"] for name in ("Trails", "Joined", "Wide", "Break")] == [2, 1, 1, 2]
+    wrap = row_review(report, "control-wrap", "Trails", "Mist", (640,))
+    assert row_findings(report) == [wrap]
+    wide = rows["Wide"]["lines"][0]
+    assert wide["right"] - wide["left"] > 122
+    assert wrap["measured"]["required_width"] == pytest.approx(wide["right"] - wide["left"], abs=0.05)
+
+
+@pytest.mark.parametrize("direction", ["ltr", "rtl"])
+def test_reserved_gutters_use_the_scrollport_on_both_sides(tmp_path, page, direction):
+    buttons = "<button>Dew</button><button>Mist</button>"
+    groups = f'<div id="trails" aria-label="Trails">{buttons}</div><div aria-label="Plain">{buttons}</div>'
+    report = inspect_groups(page, tmp_path, groups, f"""
+      div {{display:flex; width:120px; overflow:auto; direction:{direction}}}
+      #trails {{scrollbar-gutter:stable both-edges}}
+      #trails::-webkit-scrollbar {{width:15px; height:15px}}
+      button {{flex:none; width:50px}}
+    """)
+    assert page.locator("#trails").evaluate("e=>[e.offsetWidth,e.clientLeft,e.clientWidth]") == [120, 15, 90]
+    overflow = row_review(report, "control-overflow", "Trails", "Mist", (640,))
+    assert row_findings(report) == [overflow]
+    row = overflow["measured"]
+    assert (row["inner_left"], row["inner_width"], row["excess"]) == (15, 90, 10)
+    assert row["overflow"] == "scrolling"
+
+
+def test_full_width_flex_items_are_stacks_but_growing_items_can_wrap(tmp_path, page):
+    buttons = "<button>Dew</button><button>Mist</button>"
+    groups = "".join(f'<div aria-label="{name}">{buttons}</div>' for name in ("Stack", "Basis", "Trails"))
+    report = inspect_groups(page, tmp_path, groups, """
+      div {display:flex; flex-wrap:wrap; width:120px}
+      button {width:100%}
+      div[aria-label=Basis] button {width:auto; flex:0 0 100%}
+      div[aria-label=Trails] button {width:auto; flex:1 0 70px}
+    """)
+    # All three look identical. Only Trails could share a line in a wider container.
+    assert page.locator("main div").evaluate_all("""groups=>groups.map(e=>
+      [e.offsetHeight, ...[...e.children].map(b=>b.offsetWidth)])""") == [[80, 120, 120]] * 3
+    wrap = row_review(report, "control-wrap", "Trails", "Mist", (640,))
+    assert row_findings(report) == [wrap]
+
+
+def test_padding_and_overflowing_second_line_have_distinct_edges(tmp_path, page):
+    buttons = "<button>Dew</button><button>Mist</button>"
+    groups = (f'<div aria-label="Inset">{buttons}</div>'
+              f'<div aria-label="Trails">{buttons}<button>Rain</button></div>')
+    report = inspect_groups(page, tmp_path, groups, """
+      div {display:flex; flex-wrap:wrap; width:120px; overflow:hidden; padding:0 16px; border:2px solid}
+      button {flex:none; width:60px}
+      div[aria-label=Inset] {flex-wrap:nowrap; direction:rtl}
+      div[aria-label=Inset] button {width:64px}
+      div[aria-label=Trails] button:last-child {width:144px}
+    """)
+    wrap = row_review(report, "control-wrap", "Trails", "Rain", (640,))
+    assert "264 px needed" in wrap["message"]
+    overflows = {f["measured"]["name"]: f for f in row_findings(report) if f["rule"] == "control-overflow"}
+    assert set(overflows) == {"Inset", "Trails"}
+    assert overflows["Inset"]["measured"]["overflow"] == "visible"
+    assert overflows["Inset"]["measured"]["excess"] == 8
+    assert overflows["Trails"]["measured"]["overflow"] == "clipped"
+    assert "144 px needed, 120 px available, 24 px excess" in overflows["Trails"]["message"]
+
+
+def measured_pair(width, top, offset=0, **options):
+    items = [{"name": name, "box": [x + offset, y, width, 40], "outer_width": width, "checked": None}
+             for name, x, y in (("Dew", 0, 0), ("Mist", 0 if top else width, top))]
+    row = dict(name="Trails", element="div#trails", items=items, gap=0, inner_left=0, inner_width=120,
+               clip_left=0, clip_right=120, overflow_x="hidden", can_wrap=True)
+    row.update(options)
+    return summarize_view({"viewport": {"width": 640, "height": 900}, "bands": [], "content": None, "rows": [row]})
+
+
+def test_measured_space_counts_even_when_neither_line_retains_it():
+    assert not row_findings(measured_pair(60, 0, inline_spacing=0))
+    report = measured_pair(60, 40, inline_spacing=4)
+    wrap = row_review(report, "control-wrap", "Trails", "Mist", (640,))
+    assert row_findings(report) == [wrap]
+    assert wrap["measured"]["required_width"] == 124
+
+
+def test_measured_line_spans_keep_spacing_missing_from_the_numeric_gap():
+    # A mixed length/percentage gap can remain a CSS calculation. The first
+    # line alone establishes that three 40 px buttons need more than 120 px.
+    items = [{"name": name, "box": [x, top, 40, 40], "outer_width": 40, "checked": None}
+             for name, x, top in (("Dew", 0, 0), ("Mist", 44, 0), ("Rain", 0, 40))]
+    row = dict(name="Trails", element="div#trails", items=items, gap=0, inner_left=0, inner_width=120,
+               overflow_x="visible", can_wrap=True)
+    view = {"viewport": {"width": 640, "height": 900}, "bands": [], "content": None, "rows": [row]}
+    report = summarize_view(view)
+    wrap = row_review(report, "control-wrap", "Trails", "Rain", (640,))
+    assert wrap["measured"]["required_width"] >= 124
+    assert not row_findings(summarize_view(dict(view, rows=[dict(row, can_wrap=False)])))
+
+
+@pytest.mark.parametrize("mode, outside", [("hidden", "clipped"), ("clip", "clipped"),
+                                          ("auto", "scrolling"), ("scroll", "scrolling"), ("visible", "visible")])
+def test_measured_padding_protrusion_is_visible_until_the_clip_edge(mode, outside):
+    for width, expected in ((64, "visible"), (68, "visible"), (72, outside)):
+        report = measured_pair(width, 0, clip_right=136, overflow_x=mode)
+        finding = row_review(report, "control-overflow", "Trails", "Mist", (640,))
+        assert row_findings(report) == [finding]
+        assert finding["measured"]["excess"] == 2 * width - 120
+        assert finding["measured"]["overflow"] == expected
+        assert f"({expected})" in finding["message"]
+
+
+def test_measured_overflow_uses_the_rendered_line_not_the_unwrapped_sum():
+    report = measured_pair(144, 40)
+    wrap = row_review(report, "control-wrap", "Trails", "Mist", (640,))
+    overflow = row_review(report, "control-overflow", "Trails", "Dew", (640,))
+    assert "288 px needed" in wrap["message"]
+    assert "144 px needed, 120 px available, 24 px excess" in overflow["message"]
+    assert overflow["measured"]["overflow_width"] == 144
+    single = measured_pair(144, 0, can_wrap=False)
+    only = row_review(single, "control-overflow", "Trails", "Dew", (640,))
+    assert row_findings(single) == [only]
+    assert "288 px needed, 120 px available, 168 px excess" in only["message"]
+
+
+def test_measured_overflow_counts_both_ends_of_one_line_but_tests_each_edge_separately():
+    assert not row_findings(measured_pair(60.75, 0, offset=-0.75))
+    centered = measured_pair(144, 40, offset=-12)
+    overflow = row_review(centered, "control-overflow", "Trails", "Dew", (640,))
+    assert "144 px needed, 120 px available, 24 px excess" in overflow["message"]
+    assert overflow["measured"]["excess"] == 24
+    shifted = measured_pair(60, 0, offset=8)
+    row = row_review(shifted, "control-overflow", "Trails", "Mist", (640,))["measured"]
+    assert row["required_width"] == row["overflow_width"] == 128
+    assert row["excess"] == 8
 
 
 @pytest.mark.parametrize("order", ["summary-first", "structure-first"])

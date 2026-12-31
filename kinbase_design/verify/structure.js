@@ -245,6 +245,53 @@
     entry.outer_width=child.getBoundingClientRect().width+pixels(style.marginLeft)+pixels(style.marginRight);
     return entry;
   };
+  const rowEdges=(group,s,[x,,width])=>{
+    const start=pixels(s.borderLeftWidth),end=pixels(s.borderRightWidth);
+    // clientWidth rounds to an integer. Subtract just the reserved gutters
+    // from the fractional border box, including any gutter on the left.
+    const gutter=s.display==='inline'?0:Math.max(0,(group.offsetWidth||0)-group.clientWidth-start-end);
+    const portLeft=x+(gutter?group.clientLeft:start);
+    const portRight=portLeft+Math.max(0,width-start-end-gutter);
+    const left=portLeft+pixels(s.paddingLeft),right=portRight-pixels(s.paddingRight);
+    const clip=s.overflowX==='clip'?(s.overflowClipMargin||'').split(' '):[];
+    const margin=pixels(clip.at(-1));
+    const [clipLeft,clipRight]=clip.includes('content-box')?[left,right]:
+      clip.includes('border-box')?[x,x+width]:[portLeft,portRight];
+    return {inner_left:left,inner_width:Math.max(0,right-left),clip_left:clipLeft-margin,clip_right:clipRight+margin};
+  };
+  const fullWidth=({child,style},inner)=>{
+    if(child.getBoundingClientRect().width<inner)return false;
+    // A shorter basis can grow to fill its own line. Typed OM retains the
+    // percentage that distinguishes an authored stack from that used width.
+    const sizes=child.computedStyleMap();
+    const basis=style.flexBasis==='auto'?String(sizes.get('width')):style.flexBasis;
+    return [basis,String(sizes.get('min-width'))].some(value=>value==='100%'||value==='stretch');
+  };
+  const inlineFlow=(group,members,s)=>{
+    const range=document.createRange();
+    let spacing=0,space;
+    let wrap=s.textWrapMode!=='nowrap'&&!group.querySelector(':scope > br');
+    for(let i=1;i<members.length;i++){
+      range.setStartAfter(members[i-1].child);
+      range.setEndBefore(members[i].child);
+      const text=range.toString();
+      if(!text||text.trim())continue;
+      if(text.includes('\n')&&s.whiteSpaceCollapse!=='collapse')wrap=false;
+      if(['preserve','break-spaces'].includes(s.whiteSpaceCollapse)){
+        for(const rect of range.getClientRects())spacing+=rect.width;
+        continue;
+      }
+      // The browser discards a collapsed space at a soft break. Measure
+      // its advance in the parent's font without changing the inspected DOM.
+      if(space===undefined){
+        const context=document.createElement('canvas').getContext('2d');
+        context.font=s.font||`${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+        space=context.measureText(' ').width+pixels(s.letterSpacing)+pixels(s.wordSpacing);
+      }
+      spacing+=space;
+    }
+    return {inline_spacing:spacing,can_wrap:wrap};
+  };
   const rows=[];
   for(const [group,members] of peers){
     if(members.length<2)continue;
@@ -252,20 +299,20 @@
     if(flex&&s.flexDirection.startsWith('column'))continue;
     if(!flex&&!grid&&(prose.has(group)||members.some(m=>!m.style.display.startsWith('inline'))))continue;
     const row=item(group,bands.get(group));
-    const left=row.box[0]+pixels(s.borderLeftWidth)+pixels(s.paddingLeft);
-    const right=row.box[0]+row.box[2]-pixels(s.borderRightWidth)-pixels(s.paddingRight);
-    const inner=Math.max(0,right-left);
-    const gap=pixels(s.columnGap)*(s.columnGap.endsWith('%')?inner/100:1);
-    const items=members.sort((a,b)=>a.style.order-b.style.order).map(choice);
+    const edges=rowEdges(group,s,row.box);
+    if(flex&&s.flexWrap!=='nowrap'&&members.every(m=>fullWidth(m,edges.inner_width)))continue;
+    const flow=flex||grid?{can_wrap:flex&&s.flexWrap!=='nowrap'}:inlineFlow(group,members,s);
+    const gap=flex||grid?pixels(s.columnGap)*(s.columnGap.endsWith('%')?edges.inner_width/100:1):0;
+    if(flex||grid)members.sort((a,b)=>a.style.order-b.style.order);
+    const items=members.map(choice);
     const owner=group.closest(toolbar)||group;
     const legend=group.matches('fieldset')&&group.querySelector(':scope > legend');
     row.name=ariaName(group)||ariaName(owner)||clean(legend?.innerText)||clean(group.getAttribute('title'))||row.element;
     const names=normalize(items.map(i=>i.name).join(''));
     const strips=labelStrips(group,names);
     if(owner!==group)strips.push(...labelStrips(owner,names));
-    rows.push({...row,items,labels:strips.map(e=>({...item(e,'labels'),text:clean(e.innerText)})),
-      inner_left:left,inner_width:inner,scroll_width:group.scrollWidth,overflow_x:s.overflowX,gap,
-      can_wrap:flex?s.flexWrap!=='nowrap':!grid&&!group.querySelector(':scope > br')});
+    rows.push({...row,...edges,...flow,items,labels:strips.map(e=>({...item(e,'labels'),text:clean(e.innerText)})),
+      scroll_width:group.scrollWidth,overflow_x:s.overflowX,gap});
   }
   const firstView={viewport,bands:leading,content,results:initial(results),actions:initial(actions),rows};
   return {constructs, orphans, firstView};

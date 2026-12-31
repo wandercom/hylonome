@@ -28,28 +28,42 @@ def control_lines(items):
 def measure(row):
     items = row['items']
     lines = control_lines(items)
-    required = sum(item['outer_width'] for item in items) + row['gap'] * (len(items) - 1)
-    # Spaces between inline controls take up room even with no declared gap.
+    # A collapsed space at a line break has no width in either rendered line.
+    required = sum(item['outer_width'] for item in items) + row['gap'] * (len(items) - 1) + row.get('inline_spacing', 0)
+    # Rendered spans also capture spacing that CSSOM did not resolve to pixels.
     if len(lines) > 1 and required <= row['inner_width']:
         required = max(required, sum(line['right'] - line['left'] for line in lines))
     # scrollWidth rounds to whole pixels and can include overflowing captions.
     # Only the controls' own edges can establish a protrusion.
     left = row['inner_left']
     right = left + row['inner_width']
-    excess, first = 0, None
+    first = None
     for item in items:
         x, _, width, _ = item['box']
         required = max(required, width)
         beyond = max(left - x, x + width - right)
-        excess = max(excess, beyond)
         if beyond > CHECK_PIXEL_TOLERANCE and first is None:
             first = item['name'] or item['element']
-    # An offset can push a control past the sum of widths, margins and gaps.
+    # Test each edge separately, but include both ends of a centered line
+    # in its extent. Never add protrusions from two different lines.
+    excess = 0
+    for line in lines:
+        before, after = max(0, left - line['left']), max(0, line['right'] - right)
+        edge = max(before, after)
+        excess = max(excess, before + after if edge > CHECK_PIXEL_TOLERANCE else edge)
     if excess:
         required = max(required, row['inner_width'] + excess)
-    return dict(row, item_count=len(items), on_count=sum(item['checked'] is True for item in items),
-                off_count=sum(item['checked'] is False for item in items), lines=lines, line_count=len(lines),
-                required_width=required, excess=excess, first_overflow=first)
+    measured = dict(row, item_count=len(items), on_count=sum(item['checked'] is True for item in items),
+                    off_count=sum(item['checked'] is False for item in items), lines=lines, line_count=len(lines),
+                    required_width=required, excess=excess, first_overflow=first)
+    if first is not None:
+        measured['overflow_width'] = row['inner_width'] + excess
+        # Controls can pass the content edge while still visible in the padding.
+        clip_left, clip_right = row.get('clip_left', left), row.get('clip_right', right)
+        outside = any(line['left'] < clip_left or line['right'] > clip_right for line in lines)
+        mode = row['overflow_x'] if outside else 'visible'
+        measured['overflow'] = 'clipped' if mode in {'hidden', 'clip'} else 'scrolling' if mode in {'auto', 'scroll'} else 'visible'
+    return measured
 
 
 def review_rows(view, base, review):
@@ -67,9 +81,7 @@ def review_rows(view, base, review):
                    f'{name} wraps onto {row["line_count"]} lines. {row["first_wrapped"]} starts the second line '
                    f'({required:g} px needed, {available:g} px available).', ADVICE)
         if row['first_overflow'] is not None:
-            mode = row['overflow_x']
-            row['overflow'] = 'clipped' if mode in {'hidden', 'clip'} else 'scrolling' if mode in {'auto', 'scroll'} else 'visible'
             review('control-overflow', path, row, {'max_excess_px': CHECK_PIXEL_TOLERANCE},
                    'review controls extending beyond the inner edge of their group',
                    f'{name} overflows at {row["first_overflow"]} ({row["overflow"]}). '
-                   f'{required:g} px needed, {available:g} px available, {row["excess"]:g} px excess.', ADVICE)
+                   f'{row["overflow_width"]:g} px needed, {available:g} px available, {row["excess"]:g} px excess.', ADVICE)
