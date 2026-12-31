@@ -1,11 +1,13 @@
 """B6/B15/B17: an unanswered comparison can outlive the choices or standards that produced it."""
 
 import fcntl
+import os
 from urllib.parse import urlencode
 
 import pytest
 
 from kinbase_design import generate
+from kinbase_design.generate import sessions
 from tests.html_support import Document
 from tests.m3_support import choose, log_bytes, log_records, pair, settled, start
 from tests.m4_kinbase_support import configure, kinbase_seam
@@ -166,3 +168,85 @@ def test_first_answer_rechecks_the_revision_under_the_choice_lock(library, monke
         generate.choose(library.workspace, session, second["pair"], "A")
     revision, = revisions
     assert log_records(root) == [a, revision]
+
+
+def test_derive_cannot_publish_fixed_hue_during_a_first_answer(library, kinbase_seam, monkeypatch):
+    session, root, _ = start(library, BRIEF)
+    offered = pair(library, session, root)
+    assert "hue-family" in offered["dimensions"]
+    fixed_hue(kinbase_seam, 200)
+    monkeypatch.chdir(library.project)
+    read = sessions.read
+    flock = fcntl.flock
+    attempts = []
+
+    # Try the competing derive without waiting on our own in-flight choice.
+    def nonblocking(stream, operation):
+        attempts.append((stream.name, operation))
+        return flock(stream, operation | fcntl.LOCK_NB)
+
+    def refresh_after_read(workspace, key):
+        state = read(workspace, key)
+        monkeypatch.setattr(sessions, "read", read)
+        with monkeypatch.context() as patch:
+            patch.setattr(fcntl, "flock", nonblocking)
+            patch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(library.project / "empty-playwright-installation"))
+            with pytest.raises(BlockingIOError):
+                generate.derive(library.library, workspace, key, "reading-room")
+        assert read(workspace, key) == state
+        return state
+
+    monkeypatch.setattr(sessions, "read", refresh_after_read)
+    answer = generate.choose(library.workspace, session, offered["pair"], "A")
+    assert (str((root / "choices.lock").resolve()), fcntl.LOCK_EX) in attempts
+    assert log_records(root) == [answer]
+    refresh_hue(library, kinbase_seam, session)
+    assert log_records(root) == [answer]
+
+
+def test_derive_publishing_first_leaves_round_one_available(library, kinbase_seam, monkeypatch):
+    session, root, _ = start(library, BRIEF)
+    offered = pair(library, session, root)
+    flock = fcntl.flock
+    lock = (root / "choices.lock").resolve()
+
+    def refresh_before_lock(stream, operation):
+        if stream.name == str(lock) and operation == fcntl.LOCK_EX:
+            refresh_hue(library, kinbase_seam, session)
+        return flock(stream, operation)
+
+    monkeypatch.setattr(fcntl, "flock", refresh_before_lock)
+    before = log_bytes(root)
+    with pytest.raises(ValueError, match="Stale pair"):
+        generate.choose(library.workspace, session, offered["pair"], "A")
+    assert log_bytes(root) == before
+    replacement = pair(library, session, root)
+    assert replacement["round"] == 1 and "hue-family" not in replacement["dimensions"]
+    choose(library, session, root, replacement, "B")
+
+
+def test_failed_refresh_releases_the_lock_and_preserves_the_offer(library, kinbase_seam, monkeypatch):
+    session, root, _ = start(library, BRIEF)
+    offered = pair(library, session, root)
+    fixed_hue(kinbase_seam, 200)
+    monkeypatch.chdir(library.project)
+    snapshot = (root / "session.json").resolve()
+    before = snapshot.read_bytes(), log_bytes(root)
+    replace = os.replace
+
+    def fail_publication(source, destination):
+        if destination == snapshot:
+            with (root / "choices.lock").open("a") as other:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise OSError("Cannot publish refreshed standards")
+        return replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_publication)
+        with pytest.raises(OSError, match="Cannot publish refreshed standards"):
+            generate.derive(library.library, library.workspace, session, "reading-room")
+    assert (snapshot.read_bytes(), log_bytes(root)) == before
+    with (root / "choices.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    choose(library, session, root, offered, "neither")

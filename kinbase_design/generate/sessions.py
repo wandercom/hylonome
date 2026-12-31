@@ -1,4 +1,5 @@
 """Private mutable interview state and the single append-only choice write path."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -11,9 +12,23 @@ from .dimensions import DOMAINS,validate_values
 
 def folder(workspace,session):return inside(workspace,'sessions',identifier(session))
 def read(workspace,session):return read_json(inside(folder(workspace,session),'session.json'))
-def write(workspace,state):write_json(inside(folder(workspace,state['id']),'session.json'),state)
 def now():return datetime.now(timezone.utc).isoformat()
 def new_id(prefix):return prefix+'-'+uuid.uuid4().hex[:16]
+
+
+@contextmanager
+def _choice_lock(root):
+    # Keep the session snapshot stable from the first choice read through the append.
+    with inside(root,'choices.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        yield
+
+
+def write(workspace,state):
+    root=folder(workspace,state['id'])
+    root.mkdir(parents=True,exist_ok=True)
+    with _choice_lock(root):
+        write_json(inside(root,'session.json'),state)
 
 
 def choices(workspace,session):
@@ -79,9 +94,7 @@ def choose(workspace,session,pair_id,choice,comment='',supersedes=None):
     if choice not in {'A','B','neither'}:raise ValueError('Choice must be A, B or neither')
     if len(comment)>4000:raise ValueError('Choice comment exceeds 4000 characters')
     root=folder(workspace,session)
-    # A separate lock guards validation and append together; the log is never rewritten.
-    with inside(root,'choices.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    with _choice_lock(root):
         state=read(workspace,session)
         if pair_id not in state['pairs']:raise ValueError('Unknown pair')
         log=choices(workspace,session);active=effective(log)
