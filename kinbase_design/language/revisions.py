@@ -1,7 +1,7 @@
 """Current-language edits and explicit restoration; history never drives rendering."""
 from copy import deepcopy
 import re
-from ..findings import location, pointer
+from ..findings import pointer
 from ..storage import inside, load_language, read_json, save_language
 from .validation import validate
 from .versions import MEMBERS, digest, version_document
@@ -17,6 +17,18 @@ def history(library, language_id):
     return {'language':language_id,'current':digest(current),'revisions':revisions,'legacy_versions':legacy}
 
 
+def _change_key(parent, key, *, leaf=False):
+    if isinstance(parent,dict):
+        return key if leaf or key in parent else None
+    if isinstance(parent,list):
+        size=len(parent)
+        # An existing index has at most as many digits as the array length.
+        if len(key)<=len(str(size)) and re.fullmatch(r'0|[1-9][0-9]*',key):
+            index=int(key)
+            if index<size:return index
+    return None
+
+
 def changed_document(document, changes):
     if not isinstance(changes,dict):raise ValueError('Changes must be an object of JSON pointers and values')
     candidate=deepcopy(document)
@@ -25,12 +37,14 @@ def changed_document(document, changes):
             raise ValueError('Each change needs a valid JSON pointer')
         keys=[key.replace('~1','/').replace('~0','~') for key in path[1:].split('/')]
         if keys[0] not in MEMBERS:raise ValueError('Changes may only address versioned language presentation')
-        parent_path=pointer(*keys[:-1]);found,parent=location(candidate,parent_path) if parent_path else ('',candidate)
-        if found!=parent_path:raise ValueError('Change parent does not exist: '+parent_path)
-        key=keys[-1]
-        if isinstance(parent,dict):parent[key]=deepcopy(value)
-        elif isinstance(parent,list) and key.isdecimal() and str(int(key))==key and int(key)<len(parent):parent[int(key)]=deepcopy(value)
-        else:raise ValueError('Change target is not a dictionary member or existing array element: '+path)
+        parent=candidate
+        for part in keys[:-1]:
+            key=_change_key(parent,part)
+            if key is None:raise ValueError('Change parent does not exist: '+pointer(*keys[:-1]))
+            parent=parent[key]
+        key=_change_key(parent,keys[-1],leaf=True)
+        if key is None:raise ValueError('Change target is not a dictionary member or existing array element: '+path)
+        parent[key]=deepcopy(value)
     return candidate
 
 
