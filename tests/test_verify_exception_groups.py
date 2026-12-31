@@ -125,7 +125,6 @@ def test_equal_padding_and_gap_still_have_distinct_findings(verify_pages, tmp_pa
 
 
 @pytest.mark.browser
-@pytest.mark.browser_timeout(300)
 @pytest.mark.parametrize("count", [2, 10], ids=["small-report", "full-site"])
 def test_harbor_contrast_report_keeps_each_page_and_surface(verify_pages, harbor, tmp_path, count):
     # Unhooked text cites the whole language. Twelve surfaces on ten pages
@@ -152,6 +151,39 @@ def test_harbor_contrast_report_keeps_each_page_and_surface(verify_pages, harbor
                 observed = pointer_value(report, observed["$ref"].removeprefix("#"))
             assert observed == harbor
             assert_occurrences(finding, page.stem, WIDTHS)
+
+
+@pytest.mark.parametrize("case", [
+    test_harbor_contrast_report_keeps_each_page_and_surface,
+    test_each_page_keeps_its_own_exception_and_both_screenshots,
+])
+def test_report_cases_use_the_standard_browser_guard(case):
+    # Both Harbor page counts should use the same guard as pine and fern.
+    markers = {mark.name for mark in case.pytestmark}
+    assert "browser" in markers
+    assert "browser_timeout" not in markers
+
+
+def test_only_matching_pages_and_colors_share_site_screenshots():
+    from kinbase_design.checks.grouping import group_rendered, site_grouping
+    from tests.test_grouped_report_size import finding
+
+    # Both pages start alike on white. Only fern changes color at the wider width.
+    rows = [
+        finding("{color.chain}", {"property": "color", "value": value}, rule="role-conformance", threshold="#123456",
+                target="card.title", page=page, width=width, screenshot=f"{page}@{width}.png",
+                _context={"surface": [1, 1, 1, 1]})
+        for page, width, value in (("pine", 320, COMPACT), ("fern", 320, COMPACT),
+                                   ("pine", 1280, COMPACT), ("fern", 1280, WIDE))
+    ]
+    with site_grouping():
+        groups = group_rendered(rows)
+    assert len(groups) == 3
+    by_scope = {(f["page"], f["measured"]["value"]): f for f in groups}
+    assert_occurrences(by_scope["pine", COMPACT], "pine", WIDTHS)
+    assert_occurrences(by_scope["fern", COMPACT], "fern", [320])
+    assert_occurrences(by_scope["fern", WIDE], "fern", [1280])
+    assert len(group_rendered(rows)) == 1
 
 
 @pytest.mark.parametrize("surfaces, pages", [(2, 1), (80, 1), (80, 2)])
