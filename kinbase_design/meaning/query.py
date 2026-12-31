@@ -5,14 +5,12 @@ makes it true. Corpus mappings are added with their standing and never as rules.
 """
 import re
 from ..findings import pointer, location
-from ..ingest.provenance import values
 from ..language import validate
-from ..language.properties import property_value
+from ..language.properties import TOKEN_PROPERTIES, property_value
 from ..language.resolver import Resolver, resolve, property_pointer
 from ..language.tokens import Tokens, ALIAS
 from ..storage import identifier, inside, load_language, read_json
 from ..vocabulary import load as load_vocabulary, slot_map
-from .language import uses
 
 LABELS = {'certified': 'certified', 'chosen': 'local choice — not certified',
           'candidate': 'heuristic candidate — not certified', 'gap': 'gap — no mapping'}
@@ -49,37 +47,56 @@ def dependents(tokens, token):
     return affected
 
 
-def property_member(path):
-    """Only maps checked by Validator.properties are treatments, even in an invalid draft."""
-    match path.split('/')[1:-1]:
-        case ['roles', _, _] | ['overrides', _, 'properties']:
-            return True
-        case ['components', _, 'properties'] | ['components', _, 'states' | 'parts', _]:
-            return True
-        case ['components', _, 'slots', _, 'properties'] | ['components', _, 'slots', _, 'states', _]:
-            return True
-    return False
+def property_maps(document):
+    """Visit the objects checked by Validator.properties, even in a partially invalid draft."""
+    def objects(value):
+        if isinstance(value, dict):
+            for name, child in value.items():
+                if isinstance(child, dict):
+                    yield name, child
+
+    def treatments(owner, path, slot=False):
+        for group, value in objects(owner):
+            if group == 'properties':
+                yield path + '/properties', value, {}
+            elif group == 'states' or (group == 'parts' and not slot):
+                for name, props in objects(value):
+                    yield path + pointer(group, name), props, {}
+            elif group == 'slots' and not slot:
+                for name, treatment in objects(value):
+                    yield from treatments(treatment, path + pointer('slots', name), slot=True)
+
+    for role, emphases in objects(document.get('roles')):
+        for emphasis, props in objects(emphases):
+            yield pointer('roles', role, emphasis), props, {'role': role, 'emphasis': emphasis}
+    for construct, component in objects(document.get('components')):
+        yield from treatments(component, pointer('components', construct))
+    overrides = document.get('overrides')
+    if isinstance(overrides, list):
+        for index, override in enumerate(overrides):
+            if isinstance(override, dict) and isinstance(override.get('properties'), dict):
+                yield pointer('overrides', index, 'properties'), override['properties'], {}
 
 
 def impact_uses(document, tokens):
     """Include each alias once per authored layout value, in track order."""
-    yield from (use for use in uses(document) if property_member(use['pointer']))
-    for group in ('roles', 'components', 'overrides'):
-        for path, raw in values(document.get(group), pointer(group)):
+    for path, props, context in property_maps(document):
+        for name, raw in props.items():
             if not isinstance(raw, str) or '{' not in raw:
                 continue
-            name = path.rsplit('/', 1)[-1]
-            if name != 'grid-template-columns' and not (name in {'width', 'max-width'} and raw.startswith('calc(')):
+            if name in TOKEN_PROPERTIES and (alias := ALIAS.fullmatch(raw)):
+                aliases = (alias[1],)
+            elif name == 'grid-template-columns' or (name in {'width', 'max-width'} and raw.startswith('calc(')):
+                # Only the closed grammar can establish that braces here denote token references.
+                try:
+                    property_value(document, tokens, name, raw)
+                except (KeyError, ValueError, TypeError):
+                    continue
+                aliases = dict.fromkeys(re.findall(r'\{([^{}]+)\}', raw))
+            else:
                 continue
-            if not property_member(path):
-                continue
-            # Only the closed grammar can establish that braces here denote token references.
-            try:
-                property_value(document, tokens, name, raw)
-            except (KeyError, ValueError, TypeError):
-                continue
-            for reference in dict.fromkeys(re.findall(r'\{([^{}]+)\}', raw)):
-                yield {'pointer': path, 'property': name, 'reference': reference}
+            for reference in aliases:
+                yield {'pointer': path + pointer(name), 'property': name, 'reference': reference, **context}
 
 
 def impact_scopes(resolver, construct, contract):
@@ -95,7 +112,8 @@ def impact_scopes(resolver, construct, contract):
         if target.part:
             extra.add(construct + '~' + target.part)
         elif target.heading:
-            extra.add(f'{construct}.{target.slot}.h{target.heading}')
+            # An override for the default heading can mask the slot fallback at other levels.
+            extra.update(f'{construct}.{target.slot}.h{level}' for level in range(1, 7))
     yield from sorted(extra)
 
 

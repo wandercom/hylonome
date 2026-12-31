@@ -63,6 +63,86 @@ def test_overridden_width_is_authored_but_never_resolves(library, mist):
     assert entry["resolved"] == []
 
 
+def test_heading_override_leaves_other_levels_on_the_slot_width(library, mist):
+    scope_properties(mist, "card.title")["width"] = "calc(100% - {space.trim})"
+    mist["overrides"] = [{"scope": "card.title.h2", "reason": "Fix only the default heading width",
+                          "properties": {"width": "{probe.column}"}}]
+    entry = impact(library, mist, "space.trim")
+    pointer = "/components/card/slots/title/properties/width"
+    assert entry["uses"] == [{"pointer": pointer, "property": "width", "via": "space.trim"}]
+    assert library.json("resolve", "mist", "card.title.h2")["properties"]["width"]["value"] == "928px"
+    fallback = library.json("resolve", "mist", "card.title.h3")["properties"]["width"]["value"]
+    assert fallback == "calc(100% - 12px)"
+    assert [(item["scope"], item["property"], item["source"], item["value"]) for item in entry["resolved"]] == [
+        (f"card.title.h{level}", "width", pointer, fallback) for level in (1, 3, 4, 5, 6)]
+
+
+def test_heading_without_level_overrides_keeps_one_slot_treatment(library, mist):
+    scope_properties(mist, "card.title")["width"] = "calc(100% - {space.trim})"
+    entry = impact(library, mist, "space.trim")
+    assert_treatment(library, entry, "card.title", "width", "/components/card/slots/title/properties/width",
+                     "space.trim", "calc(100% - 12px)")
+
+
+@pytest.mark.parametrize("key", ["metadata", "0"])
+def test_override_object_does_not_turn_metadata_into_uses(library, mist, key):
+    scope_properties(mist, "page-shell")["width"] = "calc(100% - {space.trim})"
+    mist["overrides"] = {key: {"properties": {"width": "calc(100% - {space.trim})",
+                                              "max-width": "{space.trim}"}}}
+    library.write(mist)
+    report = library.validate("mist", accepted=False)
+    assert any(item["pointer"] == "/overrides" for item in report["findings"])
+    entry, = meaning(library, "impact", "space.trim", "--language", "mist")["languages"]
+    assert entry["uses"] == [{"pointer": "/components/page-shell/properties/width",
+                              "property": "width", "via": "space.trim"}]
+    assert entry["resolved"] is None
+
+
+def test_invalid_override_sibling_keeps_the_actual_entry_index(library, mist):
+    mist["overrides"] = [None, {"scope": "card.media", "reason": "Inset the image",
+                                "properties": {"width": "calc(100% - {space.trim})"}}]
+    library.write(mist)
+    library.validate("mist", accepted=False)
+    entry, = meaning(library, "impact", "space.trim", "--language", "mist")["languages"]
+    assert entry["uses"] == [{"pointer": "/overrides/1/properties/width", "property": "width", "via": "space.trim"}]
+    assert entry["resolved"] is None
+
+
+def test_arrays_in_place_of_treatment_maps_do_not_create_uses(library, mist):
+    props = {"width": "calc(100% - {space.trim})"}
+    mist["roles"]["title"] = [props]
+    mist["components"]["card"].update({"parts": [props], "states": [props], "slots": [{"properties": props}]})
+    mist["components"]["hero"]["slots"]["title"]["states"] = [props]
+    library.write(mist)
+    library.validate("mist", accepted=False)
+    entry, = meaning(library, "impact", "space.trim", "--language", "mist")["languages"]
+    assert entry["uses"] == []
+    assert entry["resolved"] is None
+
+
+def test_components_array_does_not_create_grid_uses(library, mist):
+    mist["components"] = [{"properties": {"grid-template-columns": "{space.trim} 1fr"}}]
+    library.write(mist)
+    library.validate("mist", accepted=False)
+    entry, = meaning(library, "impact", "space.trim", "--language", "mist")["languages"]
+    assert entry["uses"] == []
+    assert entry["resolved"] is None
+
+
+def test_direct_aliases_keep_authored_order_across_treatment_maps(library, mist):
+    props = {"width": "{space.trim}"}
+    mist["components"]["card"] = {
+        "parts": {"content": props},
+        "slots": {"title": {"states": {"hover": props}, "properties": props}},
+        "states": {"default": props}, "properties": props}
+    mist["overrides"] = [{"scope": "card.media@md", "reason": "Set image width", "properties": props}]
+    entry = impact(library, mist, "space.trim")
+    assert [use["pointer"] for use in entry["uses"]] == [
+        "/components/card/parts/content/width", "/components/card/slots/title/states/hover/width",
+        "/components/card/slots/title/properties/width", "/components/card/states/default/width",
+        "/components/card/properties/width", "/overrides/0/properties/width"]
+
+
 @pytest.mark.parametrize("columns, expected", [
     ("repeat(auto-fit, minmax({size.tile}, 1fr))", "repeat(auto-fit, minmax(16rem, 1fr))"),
     ("repeat(auto-fill, minmax({size.tile}, 1fr))", "repeat(auto-fill, minmax(16rem, 1fr))"),
