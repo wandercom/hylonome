@@ -64,8 +64,8 @@ def css_value(name, value):
 
 THEME_CLASSES = {selector: mode for mode in MODES
                  for selector in (f'.{mode}', f'.theme-{mode}', f'.{mode}-theme', f'.{mode}-mode')}
-THEME_ATTRIBUTE = re.compile(r'\[\s*((?:data-)?theme|data-(?:color-scheme|mode))'
-                             r'(?:\s*=\s*(["\']?)([\w-]+)\2)?\s*\]')
+THEME_ATTRIBUTE = re.compile(r'\[\s*(theme|data-theme|data-bs-theme|data-color-scheme|data-mode)'
+                             r'(?:\s*=\s*("[\w-]*"|\'[\w-]*\'|[\w-]+))?\s*\]')
 COLOR_SCHEME = re.compile(r'\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)')
 
 
@@ -94,35 +94,30 @@ def selector_list(text):
 
 def css_scope(prelude):
     """Return (is rule, contexts). A rule with no qualifying selector is a local override."""
-    prelude = prelude.strip().lower()
-    if re.match(r'@theme(?:\s|$)', prelude):
-        return True, {BASE}
-    if re.match(r'@media(?=\s|\()', prelude):
-        return False, set(COLOR_SCHEME.findall(prelude))
+    prelude = prelude.strip()
     if prelude.startswith('@'):
+        prelude = prelude.lower()
+        if re.match(r'@theme(?:\s|$)', prelude):
+            return True, {BASE}
+        if re.match(r'@media(?=\s|\()', prelude):
+            return False, set(COLOR_SCHEME.findall(prelude))
         return False, set()
     contexts = set()
     for selector in selector_list(prelude):
+        # A component named .Dark is distinct from the .dark theme switch.
+        if not selector.startswith('.'):
+            selector = selector.lower()
         if selector in {':root', ':host', 'html', 'body', '.theme'}:
             contexts.add(BASE)
         elif selector in THEME_CLASSES:
             contexts.add(THEME_CLASSES[selector])
         elif match := THEME_ATTRIBUTE.fullmatch(selector):
-            if match[3] in MODES:
-                contexts.add(match[3])
-            elif match[1] in {'theme', 'data-theme'}:
+            mode = (match[2] or '').strip('"\'')
+            if mode in MODES:
+                contexts.add(mode)
+            elif match[1] in {'theme', 'data-theme', 'data-bs-theme'}:
                 contexts.add(BASE)
     return True, contexts
-
-
-def token_scope(selectors):
-    """Whether a rule declares tokens: a document root, or a bare theme switch.
-
-    A utility class or a component that sets a custom property is an override in its
-    own scope, not a definition of the token.
-    """
-    rule, contexts = css_scope(selectors)
-    return rule and bool(contexts)
 
 
 def css_tokens(text):
