@@ -11,7 +11,7 @@ import pytest
 from tests.support import pointer_value
 from tests.test_m6_verify import verify
 
-pytestmark = [pytest.mark.browser, pytest.mark.browser_timeout(300)]
+pytestmark = pytest.mark.browser
 WIDTHS = (320, 1280)
 NAMES = ("Ash", "Bay", "Elm", "Fig", "Fir", "Ivy", "Oak", "Rye", "Yew")
 PARAGRAPH = '<p id="entry">The first leaves opened in the garden today.</p>'
@@ -253,19 +253,28 @@ def test_main_takes_priority_and_body_is_the_fallback_on_a_second_page(library, 
             assert top in values(row["measured"]), row
 
 
-def test_separate_banner_and_opening_title_block_keep_distinct_evidence(library, language, tmp_path):
+@pytest.mark.parametrize("spacing", [0, 8], ids=["adjacent", "separated"])
+def test_separate_banner_and_opening_title_block_keep_distinct_evidence(library, language, tmp_path, spacing):
     banner = ('<div role="banner" class="opening" style="height:211px;grid-template-columns:25% 1fr 25%">'
               '<a href="#entry">Garden</a><div></div><button>Menu</button></div>')
     title = opening(257, tag="section")
-    path = site(tmp_path, banner + f"<main>{title}{controls()}{PARAGRAPH}</main>")
+    extra = f"<style>main {{padding-top:{spacing}px}}</style>" if spacing else ""
+    path = site(tmp_path, banner + f"<main>{title}{controls()}{PARAGRAPH}</main>", extra=extra)
     report = verify(library, language["id"], path, "--no-javascript", code=0)
     matches = [f for f in report["findings"] if f["rule"] == "empty-space"]
     assert len(matches) == len({f["target"] for f in matches}) == 2, matches
     assert all(f["type"] == "needs-review" for f in matches)
     for width in WIDTHS:
-        measured = [values(by_width(f)[width]["measured"]) for f in matches]
-        for height in (211, 257):
-            assert sum(height in numbers for numbers in measured) == 1, measured
+        # When the bands touch, 211 is both the banner height and the title's top.
+        geometry = {}
+        for finding in matches:
+            row = by_width(finding)[width]
+            band = row["measured"]
+            assert band["element"] == finding["target"]
+            assert pointer_value(report, row["pointer"]) == band
+            assert band["box"] == [0, band["gap_top"], width, band["gap_height"]]
+            geometry[band["role"]] = (band["gap_top"], band["gap_height"])
+        assert geometry == {"banner": (0, 211), "title": (211 + spacing, 257)}
 
 
 def test_no_script_report_links_measurements_and_screenshots_by_width(library, language, tmp_path, page):
