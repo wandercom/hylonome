@@ -15,8 +15,11 @@ from tests.test_verify_empty_space import WIDTHS, site
 
 PINE = {"scope": "pine/page", "rule": "off-language-space", "reason": "Inset beside the map"}
 FERN = {"scope": "fern/page", "rule": "off-language-space", "reason": "Inset beside the trail guide"}
+TRAIL = {"scope": "trail-0/page", "rule": "contrast", "reason": "Map key"}
+SHADES = range(160, 220, 5)
 COMPACT = "rgb(18, 40, 60)"
 WIDE = "rgb(38, 60, 80)"
+TITLE = {"scope": COMPACT, "rule": "role-conformance", "reason": "Compact map heading"}
 
 
 @pytest.fixture
@@ -93,8 +96,10 @@ def test_exception_for_the_compact_title_color_leaves_the_wide_color_blocking(ve
     css = (f"<style>h2 {{margin:0; font:inherit; color:{COMPACT}}}"
            f"@media (min-width:1280px) {{h2 {{color:{WIDE}}}}}</style>")
     page = site(tmp_path, body, "grove", extra=css)
-    exception = {"scope": COMPACT, "rule": "role-conformance", "reason": "Compact map heading"}
-    report = verify_pages([page], [exception], code=1)
+    assert_title_exceptions(verify_pages([page], [TITLE], code=1))
+
+
+def assert_title_exceptions(report):
     assert report["accepted"] is False
     titles = [f for f in report["findings"] if f["rule"] == "role-conformance"]
     assert len(titles) == 2, titles
@@ -129,12 +134,11 @@ def test_equal_padding_and_gap_still_have_distinct_findings(verify_pages, tmp_pa
 def test_harbor_contrast_report_keeps_each_page_and_surface(verify_pages, harbor, tmp_path, count):
     # Unhooked text cites the whole language. Twelve surfaces on ten pages
     # would repeat that document 120 times in the indented report.
-    shades = range(160, 220, 5)
+    shades = SHADES
     body = "".join(f'<p style="padding:8px;color:white;background:rgb({n},{n},{n})">Trail map</p>'
                    for n in shades)
     pages = [site(tmp_path, body, f"trail-{i}") for i in range(count)]
-    exception = {"scope": "trail-0/page", "rule": "contrast", "reason": "Map key"}
-    report = verify_pages(pages, [exception], code=1, reference=harbor["id"])
+    report = verify_pages(pages, [TRAIL], code=1, reference=harbor["id"])
     assert report["accepted"] is False
     assert len(blocking(report, "contrast")) == (count - 1) * len(shades)
     for page in pages:
@@ -144,24 +148,116 @@ def test_harbor_contrast_report_keeps_each_page_and_surface(verify_pages, harbor
         for finding in issues:
             assert finding["type"] == "violation" and finding["target"] == "page"
             assert finding["exception"] == ("inventory:/exceptions/0" if page == pages[0] else None)
-            assert finding["file"] == "languages/harbor/working.json" and finding["pointer"] == ""
-            observed = finding["observed"]
-            if count == 10:
-                assert observed["$ref"].startswith("#/summary/")
-                observed = pointer_value(report, observed["$ref"].removeprefix("#"))
-            assert observed == harbor
+            assert_harbor_observation(finding, report, harbor, count)
             assert_occurrences(finding, page.stem, WIDTHS)
 
 
-@pytest.mark.parametrize("case", [
-    test_harbor_contrast_report_keeps_each_page_and_surface,
-    test_each_page_keeps_its_own_exception_and_both_screenshots,
-])
-def test_report_cases_use_the_standard_browser_guard(case):
+def assert_harbor_observation(finding, report, harbor, count):
+    assert finding["file"] == "languages/harbor/working.json" and finding["pointer"] == ""
+    observed = finding["observed"]
+    if count == 10:
+        assert observed["$ref"].startswith("#/summary/")
+        observed = pointer_value(report, observed["$ref"].removeprefix("#"))
+    assert observed == harbor
+
+
+@pytest.fixture
+def worker_report(tmp_path, monkeypatch, capsys):
+    from kinbase_design.checks.grouping import group_rendered
+    from kinbase_design.findings import report
+    from kinbase_design.storage import read_json, write_json
+    from kinbase_design.verify import excepted, worker
+
+    def run(rows, exceptions):
+        # Supply the observations at the browser boundary. The worker must
+        # select site grouping before the parent applies the inventory.
+        def inspect(*args):
+            return group_rendered(rows), {}
+
+        pages = [{"id": name} for name in dict.fromkeys(row["page"] for row in rows)]
+        job = tmp_path / "job.json"
+        job.write_text(json.dumps({"document": {}, "vocabulary": {}, "pages": pages, "output": str(tmp_path),
+                                   "widths": WIDTHS, "javascript": False, "preview": None}))
+        monkeypatch.setattr(worker, "inspect", inspect)
+        monkeypatch.setattr(worker.sys, "argv", ["worker", str(job)])
+        assert worker.main() == 0
+        rendered = json.loads(capsys.readouterr().out)
+        inventory = tmp_path / "kinbase-design.inventory.json"
+        inventory.write_text(json.dumps({"exceptions": exceptions}))
+        excepted(rendered["findings"], inventory)
+        path = tmp_path / "report.json"
+        write_json(path, {**report("synthetic", rendered["findings"]), "summary": rendered["summary"]})
+        return read_json(path)
+
+    return run
+
+
+@pytest.mark.parametrize("case, exceptions, pointers", [
+    (test_harbor_contrast_report_keeps_each_page_and_surface, [TRAIL],
+     {"trail-0": "inventory:/exceptions/0", "trail-1": None}),
+    (test_harbor_contrast_report_keeps_each_page_and_surface, [TRAIL],
+     {f"trail-{i}": "inventory:/exceptions/0" if i == 0 else None for i in range(10)}),
+    (test_each_page_keeps_its_own_exception_and_both_screenshots, [FERN, PINE],
+     {"pine": "inventory:/exceptions/1", "fern": "inventory:/exceptions/0"}),
+    (test_only_pine_is_covered_in_either_page_order, [PINE], {"pine": "inventory:/exceptions/0", "fern": None}),
+    (test_only_pine_is_covered_in_either_page_order, [PINE], {"fern": None, "pine": "inventory:/exceptions/0"}),
+], ids=["small-report", "full-site", "both-insets", "pine-first", "fern-first"])
+def test_report_cases_use_the_standard_browser_guard(case, exceptions, pointers, worker_report, harbor):
+    from kinbase_design.checks.evaluate import Evaluation
+    from kinbase_design.checks.grouping import group_rendered
+    from kinbase_design.checks.math import contrast
+
     # Both Harbor page counts should use the same guard as pine and fern.
     markers = {mark.name for mark in case.pytestmark}
     assert "browser" in markers
     assert "browser_timeout" not in markers
+
+    if case is test_harbor_contrast_report_keeps_each_page_and_surface:
+        rule = "contrast"
+        surfaces = [[n / 255] * 3 + [1] for n in SHADES]
+        observations = [dict(measured=round(contrast([1, 1, 1, 1], surface), 2), threshold=4.5,
+                             context={"surface": surface}) for surface in surfaces]
+    else:
+        rule = "off-language-space"
+        padding = {"property": "padding", "value": "13px"}
+        observations = [dict(measured={**padding, "element": "main"}, threshold="12px",
+                             pointer="/style/space/action-block/$value", context=padding)]
+
+    evaluation = Evaluation(harbor, {"constructs": {}})
+    for width in WIDTHS:
+        for page in pointers:
+            for observation in observations:
+                evaluation.add(rule, page, width, **observation)
+
+    result = worker_report(evaluation.findings, exceptions)
+    assert result["accepted"] is (None not in pointers.values())
+    assert len(result["findings"]) == len(pointers) * len(observations)
+    for page, pointer in pointers.items():
+        for observation in observations:
+            issues = [f for f in result["findings"] if f["page"] == page and f["measured"] == observation["measured"]]
+            assert len(issues) == 1
+            issue = issues[0]
+            assert issue["rule"] == rule and issue["exception"] == pointer
+            if rule == "contrast":
+                assert_harbor_observation(issue, result, harbor, len(pointers))
+            assert_occurrences(issue, page, WIDTHS)
+    assert len(group_rendered(evaluation.findings)) == len(observations)
+
+
+def test_worker_leaves_the_wide_title_blocking(worker_report):
+    from kinbase_design.checks.grouping import group_rendered
+    from tests.test_grouped_report_size import finding
+
+    rows = [
+        finding("{color.chain}", {"property": "color", "value": value}, rule="role-conformance", threshold="#123456",
+                target="card.title", page="grove", width=width, screenshot=f"grove@{width}.png",
+                exception=None, _context={"surface": [1, 1, 1, 1]})
+        for width, value in ((320, COMPACT), (1280, WIDE))
+    ]
+    assert_title_exceptions(worker_report(rows, [TITLE]))
+    preview = group_rendered(rows)
+    assert len(preview) == 1
+    assert_occurrences(preview[0], "grove", WIDTHS)
 
 
 def test_only_matching_pages_and_colors_share_site_screenshots():
