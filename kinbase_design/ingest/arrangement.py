@@ -1,7 +1,8 @@
 """Private repeated-group geometry, measured independently at each capture width."""
+from decimal import Decimal
 from statistics import median
-import re
 from ..config import INGEST_ROW_TOLERANCE_PX, INGEST_MAX_COLUMNS
+from ..language.tokens import DIMENSION
 from .quantize import px
 
 
@@ -27,6 +28,19 @@ def gutters(boxes):
     return {'column-gap':horizontal,'row-gap':vertical}
 
 
+def grid_columns(style):
+    """Count positive pixel tracks, or return zero to fall back to item rows."""
+    template=style.get('grid-template-columns')
+    if style.get('display')!='grid' or not isinstance(template,str):return 0
+    columns=0
+    for track in template.split():
+        match=DIMENSION.fullmatch(track)
+        if not match or match[2]!='px' or track.startswith('-'):return 0
+        # Auto-fit leaves collapsed tracks in the computed list as 0px.
+        if Decimal(match[1])>0:columns+=1
+    return columns
+
+
 def measure(parent,items):
     boxes=[item['box'] for item in items if item.get('box')]
     rows=[]
@@ -34,8 +48,8 @@ def measure(parent,items):
         row=next((r for r in rows if abs(r[0][1]-box[1])<=INGEST_ROW_TOLERANCE_PX),None)
         if row is None:rows.append([box])
         else:row.append(box)
-    style=parent.get('styles',{});tracks=style.get('grid-template-columns','').split()
-    columns=len(tracks) if style.get('display')=='grid' and tracks and all(re.fullmatch(r'[\d.]+px',t) for t in tracks) else max(map(len,rows),default=1)
+    style=parent.get('styles') or {}
+    columns=grid_columns(style) or max(map(len,rows),default=1)
     columns=max(1,min(INGEST_MAX_COLUMNS,columns))
     layout={'columns':columns}
     for prop,observed in gutters(boxes).items():
