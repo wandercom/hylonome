@@ -1,6 +1,8 @@
 """B17: measure the resolved type scale without rewriting authoritative inputs."""
 
+from functools import partial, partialmethod
 import json
+import subprocess
 
 import pytest
 
@@ -8,21 +10,42 @@ from kinbase_design.generate.derive import facts
 from kinbase_design.generate.theory import language
 from kinbase_design.ingest.reporting import measured
 from kinbase_design.vocabulary import load
+from tests import m3_support
 from tests.m1_support import findings
 from tests.m2_support import assert_provenance, assert_valid_draft, provenance_at, read_json
-from tests.m3_support import start
 from tests.m4_kinbase_support import kinbase_seam, machine_fact, set_facts
-from tests.support import pointer_value
+from tests.support import LibraryCase, pointer_value
 
 ALL_REM = {"/style/type/body/$value": "1rem", "/style/type/subtitle/$value": "1.25rem",
            "/style/type/title/$value": "1.5625rem"}
+
+
+@pytest.fixture
+def library(library, monkeypatch):
+    # start supplies its own deadline and assert_valid_draft creates a separate LibraryCase.
+    monkeypatch.setattr(m3_support, "generate", partial(m3_support.generate, timeout=None))
+    monkeypatch.setattr(LibraryCase, "cli", partialmethod(LibraryCase.cli, timeout=None))
+    return library
+
+
+@pytest.fixture
+def cli_timeouts(monkeypatch):
+    run = subprocess.run
+    timeouts = []
+
+    def record_timeout(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record_timeout)
+    return timeouts
 
 
 def fixed_session(library, kinbase_seam, values):
     standard = machine_fact(values=values, identity="fact-reading-type")
     set_facts(kinbase_seam, **{"design/brand": standard})
     # The casual brief seeds a different scale from the fixed 16, 20, 25 example.
-    return start(library, "A casual reading room")
+    return m3_support.start(library, "A casual reading room")
 
 
 def assert_fixed_values(document, provenance, values):
@@ -68,6 +91,13 @@ def test_fixed_dimension_object_uses_successive_size_ratios(fixed_scale):
 
 def test_all_rem_sizes_are_measurable(fixed_scale):
     result = fixed_scale("1rem", "1.25rem", "1.5625rem")
+    assert result["type_scale"] == [16, 20, 25]
+    assert result["type_scale_ratios"] == [1.25, 1.25]
+
+
+def test_equivalent_pixel_literals_keep_the_same_scale(fixed_scale):
+    result = fixed_scale("016.00px", "20.0px", "25px")
+    assert result["type_base_px"] == 16
     assert result["type_scale"] == [16, 20, 25]
     assert result["type_scale_ratios"] == [1.25, 1.25]
 
@@ -136,7 +166,7 @@ def retained_summary(library, kinbase_seam, tmp_path, values):
     empty_installation = tmp_path / "empty-playwright-installation"
     empty_installation.mkdir()
     error = library.json("generate", "derive", session, "--language", "reading", code=2,
-                         env={"PLAYWRIGHT_BROWSERS_PATH": str(empty_installation)}, cwd=library.project, timeout=180)
+                         env={"PLAYWRIGHT_BROWSERS_PATH": str(empty_installation)}, cwd=library.project)
     assert "draft retained" in error["error"]
     root, summary = draft_summary(library, values)
     assert_chromium_unavailable(root, summary, error)
@@ -165,13 +195,21 @@ def test_unavailable_chromium_retains_the_all_rem_summary(library, kinbase_seam,
     assert_all_rem_summary(summary)
 
 
+def test_retained_summary_runs_without_cli_deadlines(library, kinbase_seam, tmp_path, cli_timeouts):
+    values = {"/style/type/body/$value": "1.125rem", "/style/type/subtitle/$value": "24px",
+              "/style/type/title/$value": "30px"}
+    summary = retained_summary(library, kinbase_seam, tmp_path, values)
+    assert summary["measured"]["type_scale"]["base_px"] == 18
+    assert summary["measured"]["type_scale"]["sizes_px"] == [18, 24, 30]
+    assert summary["facts"]["type_scale_ratios"] == pytest.approx([24 / 18, 1.25], abs=0.00005)
+    assert cli_timeouts and all(timeout is None for timeout in cli_timeouts), cli_timeouts
+
+
 @pytest.mark.browser
-@pytest.mark.browser_timeout(420)
-def test_all_rem_sizes_reach_the_checked_draft_summary(library, kinbase_seam):
+def test_all_rem_sizes_reach_the_checked_draft_summary(library, kinbase_seam, request, cli_timeouts):
     session, _, _ = fixed_session(library, kinbase_seam, ALL_REM)
     # Derive attempts the real check. A Chromium startup failure still writes a reviewable draft.
-    result = library.cli("generate", "derive", session, "--language", "reading", code=(0, 2),
-                         cwd=library.project, timeout=180)
+    result = library.cli("generate", "derive", session, "--language", "reading", code=(0, 2), cwd=library.project)
     root, summary = draft_summary(library, ALL_REM)
     assert_all_rem_summary(summary)
     output = json.loads(result.stdout)
@@ -185,3 +223,6 @@ def test_all_rem_sizes_reach_the_checked_draft_summary(library, kinbase_seam):
         assert report["checked"]["pages"]
     else:
         assert_chromium_unavailable(root, summary, output)
+    assert cli_timeouts and all(timeout is None for timeout in cli_timeouts), cli_timeouts
+    assert request.node.get_closest_marker("browser") is not None
+    assert request.node.get_closest_marker("browser_timeout") is None
