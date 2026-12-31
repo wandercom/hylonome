@@ -10,6 +10,7 @@ from .text import as_seen, says, visible
 SCHEMA = 'kinbase-attention-contract/1'
 MODES = ('light', 'dark')
 ASKING = ('now', 'can-wait')
+MARKED = (*ASKING, 'news')
 # How each level arrives is part of what it means, so a contract can't pick another way.
 DELIVERY = {'now': 'interrupt', 'can-wait': 'list', 'news': 'batch', 'reply': 'answer', 'record': 'never'}
 LEVELS = tuple(DELIVERY)
@@ -161,6 +162,11 @@ def validate(contract):
         add('marked-levels', '/levels', contract['levels'], f"at most {limits['marked_levels']} marked levels",
             'Two marks that call for the same response are one level.')
     for index, level in enumerate(contract['levels']):
+        needs_marker = level['id'] in MARKED
+        if needs_marker != (level['marker'] is not None):
+            expected = 'a marker object' if needs_marker else 'null'
+            add('contract-shape', pointer('levels', index, 'marker'), level['marker'], f"{expected} for {level['id']}",
+                'Only Now, Can wait and News have a mark.')
         if level['place'] not in contract['places']:
             add('level-place', pointer('levels', index, 'place'), level['place'], 'a declared place',
                 f"{level['id']} has nowhere to appear.")
