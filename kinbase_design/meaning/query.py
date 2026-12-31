@@ -3,13 +3,14 @@
 Language files are the certified structure: an answer points at the JSON member that
 makes it true. Corpus mappings are added with their standing and never as rules.
 """
+import re
 from ..findings import pointer, location
 from ..language import validate
-from ..language.resolver import resolve, property_pointer
+from ..language.properties import TOKEN_PROPERTIES, property_value
+from ..language.resolver import Resolver, resolve, property_pointer
 from ..language.tokens import Tokens, ALIAS
 from ..storage import identifier, inside, load_language, read_json
 from ..vocabulary import load as load_vocabulary, slot_map
-from .language import uses
 
 LABELS = {'certified': 'certified', 'chosen': 'local choice — not certified',
           'candidate': 'heuristic candidate — not certified', 'gap': 'gap — no mapping'}
@@ -24,10 +25,15 @@ def languages(library, only=None):
 
 
 def references(node):
-    """Token paths a token value names: an alias, or the colour stops of a gradient."""
+    """Aliases in a token value, gradient stops or shadow fields."""
     value = node['$value']
-    values = [value] if isinstance(value, str) else [stop.get('color') for stop in value if isinstance(stop, dict)] if isinstance(value, list) else []
-    return [alias[1] for raw in values if isinstance(raw, str) and (alias := ALIAS.fullmatch(raw))]
+    if node.get('$type') == 'shadow' and isinstance(value, dict):
+        fields = [value.get(key) for key in ('color', 'offsetX', 'offsetY', 'blur', 'spread')]
+    elif node.get('$type') == 'gradient' and isinstance(value, list):
+        fields = [stop.get('color') for stop in value if isinstance(stop, dict)]
+    else:
+        fields = [value]
+    return [alias[1] for raw in fields if isinstance(raw, str) and (alias := ALIAS.fullmatch(raw))]
 
 
 def dependents(tokens, token):
@@ -39,6 +45,76 @@ def dependents(tokens, token):
                 affected.add(path)
                 grew = True
     return affected
+
+
+def property_maps(document):
+    """Visit the objects checked by Validator.properties, even in a partially invalid draft."""
+    def objects(value):
+        if isinstance(value, dict):
+            for name, child in value.items():
+                if isinstance(child, dict):
+                    yield name, child
+
+    def treatments(owner, path, slot=False):
+        for group, value in objects(owner):
+            if group == 'properties':
+                yield path + '/properties', value, {}
+            elif group == 'states' or (group == 'parts' and not slot):
+                for name, props in objects(value):
+                    yield path + pointer(group, name), props, {}
+            elif group == 'slots' and not slot:
+                for name, treatment in objects(value):
+                    yield from treatments(treatment, path + pointer('slots', name), slot=True)
+
+    for role, emphases in objects(document.get('roles')):
+        for emphasis, props in objects(emphases):
+            yield pointer('roles', role, emphasis), props, {'role': role, 'emphasis': emphasis}
+    for construct, component in objects(document.get('components')):
+        yield from treatments(component, pointer('components', construct))
+    overrides = document.get('overrides')
+    if isinstance(overrides, list):
+        for index, override in enumerate(overrides):
+            if isinstance(override, dict) and isinstance(override.get('properties'), dict):
+                yield pointer('overrides', index, 'properties'), override['properties'], {}
+
+
+def impact_uses(document, tokens):
+    """Include each alias once per authored layout value, in track order."""
+    for path, props, context in property_maps(document):
+        for name, raw in props.items():
+            if not isinstance(raw, str) or '{' not in raw:
+                continue
+            if name in TOKEN_PROPERTIES and (alias := ALIAS.fullmatch(raw)):
+                aliases = (alias[1],)
+            elif name == 'grid-template-columns' or (name in {'width', 'max-width'} and raw.startswith('calc(')):
+                # Only the closed grammar can establish that braces here denote token references.
+                try:
+                    property_value(document, tokens, name, raw)
+                except (KeyError, ValueError, TypeError):
+                    continue
+                aliases = dict.fromkeys(re.findall(r'\{([^{}]+)\}', raw))
+            else:
+                continue
+            for reference in aliases:
+                yield {'pointer': path + pointer(name), 'property': name, 'reference': reference, **context}
+
+
+def impact_scopes(resolver, construct, contract):
+    """Parts and heading overrides can carry treatments outside the root and slot defaults."""
+    yield construct
+    for slot in slot_map(contract):
+        yield construct + '.' + slot
+    component = resolver.document['components'].get(construct, {})
+    extra = {construct + '~' + part for part in component.get('parts', {})}
+    for target, _, _ in resolver.overrides:
+        if target.construct != construct:
+            continue
+        if target.part:
+            extra.add(construct + '~' + target.part)
+        elif target.heading:
+            # An override for the default heading can mask the slot fallback at other levels.
+            extra.update(f'{construct}.{target.slot}.h{level}' for level in range(1, 7))
+    yield from sorted(extra)
 
 
 def mapping_view(item):
@@ -76,7 +152,7 @@ def impact(library, token, language=None, workspace=None, corpus=None):
             absent.append(language_id)
             continue
         affected = dependents(tokens, token)
-        named = [use for use in uses(document) if use['reference'] in affected]
+        named = [use for use in impact_uses(document, tokens) if use['reference'] in affected]
         entry = {'language': language_id, 'file': file,
                  'token': {'pointer': pointer('style', *token.split('.'), '$value'), 'value': tokens.nodes[token]['$value']},
                  'dependents': [{'token': path, 'pointer': pointer('style', *path.split('.'), '$value')} for path in sorted(affected - {token})],
@@ -85,18 +161,18 @@ def impact(library, token, language=None, workspace=None, corpus=None):
                                            if 'role' in use and use['property'] in {'color', 'surface'}})}
         if validate(library, language_id, document)['accepted']:
             vocabulary = load_vocabulary(library, document['vocabulary'])
+            resolver = Resolver(document, vocabulary)
             breakpoints = [None] + sorted(path.removeprefix('breakpoint.') for path in tokens.nodes if path.startswith('breakpoint.'))
+            origins = {use['pointer'] for use in named}
             scopes = {}
             for construct, contract in vocabulary['constructs'].items():
-                for scope in [construct] + [construct + '.' + slot for slot in slot_map(contract)]:
+                for scope in impact_scopes(resolver, construct, contract):
                     for state in contract['states']:
                         for breakpoint in breakpoints:
-                            resolved = resolve(document, vocabulary, scope, state, breakpoint)['properties']
+                            resolved = resolver.resolve(scope, state, breakpoint)['properties']
                             for name, value in resolved.items():
                                 origin = property_pointer(document, vocabulary, name, value)
-                                raw = location(document, origin)[1]
-                                alias = ALIAS.fullmatch(raw) if isinstance(raw, str) else None
-                                if alias and alias[1] in affected:
+                                if origin in origins:
                                     record = scopes.setdefault((scope, name, origin), {'scope': scope, 'property': name, 'source': origin,
                                                                                          'value': value['value'], 'states': []})
                                     if state not in record['states']:
