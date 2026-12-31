@@ -3,6 +3,7 @@ from copy import deepcopy
 import shutil
 from .. import checks
 from ..checks.math import color,contrast
+from ..config import REM_PX
 from ..findings import location
 from ..ingest import summary
 from ..ingest.documents import read_document,write_document
@@ -10,7 +11,7 @@ from ..ingest.provenance import complete,protected
 from ..ingest.quantize import measurements,px
 from ..ingest.staging import folder,stage,write_draft,load_draft
 from ..language import validate
-from ..language.tokens import Tokens
+from ..language.tokens import Tokens,is_number
 from ..render import build_preview
 from ..storage import inside,identifier
 from ..vocabulary import load
@@ -23,12 +24,19 @@ def facts(document,values):
     tokens=Tokens(document['style']);groups={}
     for name in tokens.nodes:
         kind,value=tokens.evaluate(name);groups.setdefault(kind,[]).append(value)
+    sizes={}
+    for role in ('body','subtitle','title'):
+        kind,value=tokens.evaluate('type.'+role)
+        sizes[role]=float(value[:-3])*REM_PX if kind=='dimension' and value.endswith('rem') else px(value)
+        if not is_number(sizes[role]):raise ValueError('Expected a finite pixel size for type.'+role)
+    scale=sorted(set(sizes.values()))
+    # Even finite sizes can yield a ratio outside the range JSON can store.
+    ratios=[round(ratio,4) for a,b in zip(scale,scale[1:]) if a and is_number(ratio:=b/a)]
     result=measurements([],groups.get('color',[]))
     result.update(font_families=list(dict.fromkeys(groups.get('fontFamily',[]))),
-                  type_scale=sorted({px(tokens.evaluate('type.'+r)[1]) for r in ('body','subtitle','title')}),
+                  type_scale=scale,type_base_px=sizes['body'],type_scale_ratios=ratios,
                   spacing_base=values['density'],spacing=[values['density']*i for i in (1,2,3,4)],
-                  radii=[values['shape']],breakpoints=[768,1200],type_base_px=16,
-                  type_scale_ratios=[values['type-scale']]*2)
+                  radii=[values['shape']],breakpoints=[768,1200])
     return result
 
 
