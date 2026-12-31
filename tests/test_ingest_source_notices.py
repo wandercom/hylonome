@@ -8,8 +8,10 @@ import pytest
 from PIL import Image
 
 from kinbase_design.artifacts import capture, runtime
+from kinbase_design.artifacts.bundle import import_bundle
 from kinbase_design.artifacts.capture_output import publish_capture
 from kinbase_design.ingest import draft, summary
+from kinbase_design.ingest.sources import collect
 from tests.m2_support import captured_artifact, read_json
 from tests.test_m2_capture import tree_hashes
 
@@ -61,7 +63,7 @@ def saved_capture(library, page, widths, note, *, visible=2, paragraph="A short 
 
 
 @pytest.fixture
-def draft_capture(library, monkeypatch):
+def draft_captures(library, monkeypatch):
     monkeypatch.delenv("KINBASE_DESIGN_LLM_COMMAND", raising=False)
 
     def unavailable(module, job):
@@ -72,14 +74,22 @@ def draft_capture(library, monkeypatch):
     monkeypatch.setattr(runtime, "run_job", unavailable)
     monkeypatch.setattr(capture, "run_job", unavailable)
 
-    def create(page, widths, note, **options):
-        artifact, source = saved_capture(library, page, widths, note, **options)
-        immutable = tree_hashes(source)
+    def create(*captures):
+        originals = [(source, tree_hashes(source)) for _, source in captures]
         root = library.workspace / "drafts" / "from-capture"
-        report = draft(library.library, library.workspace, [artifact], root.name)
+        report = draft(library.library, library.workspace, [artifact for artifact, _ in captures], root.name)
         assert report == read_json(root / "summary.json")
-        assert tree_hashes(source) == immutable
+        for source, immutable in originals:
+            assert tree_hashes(source) == immutable
         return root, report
+
+    return create
+
+
+@pytest.fixture
+def draft_capture(library, draft_captures):
+    def create(page, widths, note, **options):
+        return draft_captures(saved_capture(library, page, widths, note, **options))
 
     return create
 
@@ -124,6 +134,45 @@ def test_repeated_sampling_limit_groups_both_widths_in_one_finding(draft_capture
     _, report = draft_capture("lake", [320, 1280], note, visible=612)
     message, = capture_messages(report)
     assert_notice(message, "lake", [320, 1280], note)
+
+
+@pytest.mark.parametrize("page, widths", [("page-1", [375]), ("page-2", [768, 1280])])
+def test_identical_notes_keep_each_capture_and_its_page_widths(library, draft_captures, page, widths):
+    first = saved_capture(library, "page-1", [375], LOAD_ACTIVE)
+    second = saved_capture(library, page, widths, LOAD_ACTIVE, paragraph="A different walk.")
+    assert first[0] != second[0]
+    root, initial = draft_captures(first, second)
+    for report in (initial, summary(library.library, library.workspace, root.name)):
+        messages = capture_messages(report, count=2)
+        first_message, = [text for text in messages if first[0] in text]
+        second_message, = [text for text in messages if second[0] in text]
+        assert first_message != second_message
+        assert_notice(first_message, "page-1", [375], LOAD_ACTIVE)
+        assert_notice(second_message, page, widths, LOAD_ACTIVE)
+        if page != "page-1":
+            assert page not in first_message and "page-1" not in second_message
+
+
+def test_repeated_input_artifact_only_reports_its_note_once(library, draft_captures):
+    saved = saved_capture(library, "page-1", [375], LOAD_ACTIVE)
+    _, report = draft_captures(saved, saved)
+    assert len(report["views"]) == 1
+    message, = capture_messages(report)
+    assert_notice(message, "page-1", [375], LOAD_ACTIVE)
+
+
+def test_notes_without_urls_group_widths_only_for_their_own_page(tmp_path):
+    notes = [{"message": LOAD_ACTIVE, "pages": ["page-1"], "widths": [375]},
+             {"message": LOAD_ACTIVE, "page": "page-2", "width": 768},
+             {"message": LOAD_ACTIVE, "page": "page-1", "width": 320}]
+    artifact = import_bundle(tmp_path, {}, "capture", {"pages": [], "notes": notes})
+    problems = collect(tmp_path, [artifact])["problems"]
+    assert len(problems) == 2
+    for page, widths in [("page-1", [320, 375]), ("page-2", [768])]:
+        problem, = [item for item in problems if item["pages"] == [page]]
+        assert problem["widths"] == widths
+        assert artifact in problem["message"]
+        assert_notice(problem["message"], page, widths, LOAD_ACTIVE)
 
 
 def test_missing_image_and_sampling_limit_survive_reopening(library, draft_capture):
