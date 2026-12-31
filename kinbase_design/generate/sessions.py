@@ -1,6 +1,7 @@
 """Private mutable interview state and the single append-only choice write path."""
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import uuid
 from ..storage import inside,identifier,parse_json,read_json,write_json
@@ -28,9 +29,9 @@ def effective(log):
     return [c for c in log if c['id'] not in superseded]
 
 
-def settled(workspace,session):
-    state=read(workspace,session);result={}
-    for choice in effective(choices(workspace,session)):
+def _preferences(state,active):
+    result={}
+    for choice in active:
         if choice['choice']=='neither':continue
         pair=state['pairs'][choice['pair']];values=pair[choice['choice'].lower()]['values']
         for d in choice['dimensions']:
@@ -40,7 +41,12 @@ def settled(workspace,session):
     from ..kinbase import fixed_dimensions
     for dimension,entry in fixed_dimensions(state['resources'].get('kinbase',{})).items():
         result[dimension]={**entry,'choices':[],'fixed':True}
-    return {'session':session,'settled':result,'unsettled':[d for d in DOMAINS if d not in result]}
+    return {'settled':result,'unsettled':[d for d in DOMAINS if d not in result]}
+
+
+def settled(workspace,session):
+    state=read(workspace,session);active=effective(choices(workspace,session))
+    return {'session':session,**_preferences(state,active)}
 
 
 def interview(workspace,session,answers):
@@ -51,6 +57,22 @@ def interview(workspace,session,answers):
             raise ValueError(dimension+' is fixed by Kinbase')
     state['interview'].update(values);write(workspace,state)
     return {'session':session,'answers':state['interview']}
+
+
+def _validate_offer(state,active,pair_id):
+    from .planning import PLANNING_REVISION
+    answered={c['pair'] for c in active}
+    if pair_id in answered:raise ValueError('Pair already chosen; use --supersedes to revise it')
+    # Match planning.pair against the locked history without generating a replacement.
+    pair=state['pairs'][pair_id]
+    basis=[c['id'] for c in active]
+    standards_basis=hashlib.sha256(json.dumps(state['resources'].get('kinbase',{}),sort_keys=True).encode()).hexdigest()
+    unsettled=_preferences(state,active)['unsettled']
+    if (pair.get('basis')!=basis or pair.get('planning_revision')!=PLANNING_REVISION
+            or pair.get('standards_basis')!=standards_basis or len(answered)>=state['settings']['round_cap']
+            or pair.get('round')!=len(answered)+1 or not pair.get('dimensions')
+            or any(d not in unsettled for d in pair['dimensions'])):
+        raise ValueError('Stale pair. Request a new comparison.')
 
 
 def choose(workspace,session,pair_id,choice,comment='',supersedes=None):
@@ -66,7 +88,7 @@ def choose(workspace,session,pair_id,choice,comment='',supersedes=None):
         if supersedes:
             previous=next((c for c in active if c['id']==supersedes),None)
             if previous is None or previous['pair']!=pair_id:raise ValueError('Supersedes must name an effective choice for this pair')
-        elif any(c['pair']==pair_id for c in active):raise ValueError('Pair already chosen; use --supersedes to revise it')
+        else:_validate_offer(state,active,pair_id)
         pair=state['pairs'][pair_id]
         record={'id':new_id('choice'),'round':pair['round'],'pair':pair_id,'a':pair['a']['hash'],'b':pair['b']['hash'],
                 'dimensions':pair['dimensions'],'choice':choice,'comment':comment,'supersedes':supersedes,'ts':now()}
