@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
+import subprocess
 
 import pytest
 from PIL import Image
@@ -12,7 +13,7 @@ from kinbase_design.artifacts.capture_output import publish_capture
 from kinbase_design.export import screenshots
 from tests.m2_support import confined, read_json
 from tests.m4_support import inventory_document
-from tests.test_inventory_background_bindings import init_repository
+from tests.test_inventory_background_bindings import init_repository, library
 from tests.test_m5_reapply_withdrawal import command
 
 MAP = "https://grove.test/map"
@@ -86,6 +87,23 @@ def assert_missing(error, *expected):
                 for width in re.findall(r"(?<!\d)\d{3,4}(?!\d)", group)}
 
     assert set(expected) in (reported(parts[2::2]), reported(parts[:-1:2])), error
+
+
+@pytest.mark.parametrize("delayed", [False, True], ids=["normal", "delayed"])
+def test_apply_setup_without_vocabulary_deadline(request, monkeypatch, delayed):
+    run = subprocess.run
+
+    def run_command(command, **kwargs):
+        # Model the vocabulary lookup outlasting a deadline without sleeping.
+        if delayed and "vocabulary" in command and kwargs.get("timeout") is not None:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return run(command, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", run_command)
+        apply_capture = request.getfixturevalue("apply_capture")
+    result = apply_capture({MAP: (320, 1280)})
+    assert_missing(result["error"], (MAP, 768))
 
 
 def test_apply_refuses_map_without_the_middle_width(apply_capture):
