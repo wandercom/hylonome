@@ -1,6 +1,8 @@
 """Stable review identities and lossless grouping of rendered observations."""
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from .math import effective_background
 
@@ -70,6 +72,19 @@ def observation_context(node):
     return {'surface': layers, 'over_image': node.get('overImage', False)}
 
 
+_group_by_scope = ContextVar('group_by_scope', default=False)
+
+
+@contextmanager
+def site_grouping():
+    """Keep inventory exception scopes distinct during site inspection."""
+    token = _group_by_scope.set(True)
+    try:
+        yield
+    finally:
+        _group_by_scope.reset(token)
+
+
 def group_rendered(findings):
     """One review item per semantic issue, retaining locations and varied evidence.
 
@@ -80,11 +95,18 @@ def group_rendered(findings):
     """
     groups = {}
     evidence_keys = {}
+    by_scope = _group_by_scope.get()
     for original in findings:
         finding = deepcopy(original)
         context = finding.pop('_context', None)
-        key = json.dumps([finding['type'], finding['rule'], finding.get('target'),
-                          context, finding.get('exception')], sort_keys=True)
+        exception = finding.get('exception')
+        identity = [finding['type'], finding['rule'], finding.get('target'), context, exception]
+        if by_scope and finding['type'] in {'violation', 'missing'} and not exception:
+            # verify.excepted checks only the first finding in each group.
+            measured = finding.get('measured')
+            value = measured.get('value') if isinstance(measured, dict) else None
+            identity.extend((finding['page'], value))
+        key = json.dumps(identity, sort_keys=True)
         occurrence = {field: finding[field] for field in ('page', 'width', 'screenshot')}
         evidence = {field: value for field, value in finding.items()
                     if field not in {'page', 'width', 'screenshot', 'occurrences'}}
