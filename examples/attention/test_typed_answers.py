@@ -1,6 +1,6 @@
-"""Quoting a known answer still asks the person to type it."""
+"""A quoted yes or no can report an answer. Asking for one requires a button."""
 import pytest
-from tests.test_attention import ask, assess, contract as contract, item
+from tests.test_attention import appearance, ask, assess, contract as contract, item
 
 YES = ['"yes"', "'yes'", '“yes”', '‘yes’']
 NO = ['"no"', "'no'", '“no”', '‘no’']
@@ -46,7 +46,24 @@ def test_a_quoted_answer_in_a_reply_points_to_the_text_shown(contract):
     assert_rejected(report, 'ask-in-prose', '/items/0/shown/0/text')
 
 
+def test_a_reply_cannot_request_a_quoted_yes_mid_sentence(contract):
+    report = assess(contract, item(work='Map', replies_to='map-9', statement='Please reply “yes” to send the map.'))
+    assert_rejected(report, 'ask-in-prose')
+
+
+@pytest.mark.parametrize('answer', YES + NO)
+def test_an_answered_ask_can_show_the_recorded_reply(contract, answer):
+    outcome = f'The reply {answer} was recorded.'
+    shown = [appearance('record', None, None, state='answered', control=False, text=outcome)]
+    report = assess(contract, item(ask=ask('answered', outcome=outcome), shown=shown))
+    assert report['accepted'] and report['findings'] == []
+
+
 @pytest.mark.parametrize('statement', [
+    'The reply “yes” was recorded',
+    'The reply "no" took a minute.',
+    "The answer type 'yes' was added.",
+    'The answer type ‘no’ is available.',
     'The reply now includes the map.',
     'The type now fits the legend.',
     'The reply "north" gives the direction.',
