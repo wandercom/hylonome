@@ -7,6 +7,16 @@ import sys
 import tempfile
 
 
+def object_with_unique_keys(pairs):
+    result={}
+    for name,value in pairs:
+        if name in result:
+            label=name if len(name)<=80 else name[:80]+'...'
+            raise ValueError(f'Duplicate JSON key {label!r} in Codex response')
+        result[name]=value
+    return result
+
+
 def main():
     limit=4*1024*1024
     raw=sys.stdin.buffer.read(limit+1)
@@ -21,7 +31,7 @@ def main():
                               input=prompt,text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=110)
         if result.returncode:raise ValueError('Codex interpretation failed with exit '+str(result.returncode))
         if not output.exists() or output.stat().st_size>limit:raise ValueError('Codex returned no bounded response')
-        value=json.loads(output.read_text())
+        value=json.loads(output.read_text(),object_pairs_hook=object_with_unique_keys)
         json.dump(value,sys.stdout,ensure_ascii=False,allow_nan=False)
 
 
