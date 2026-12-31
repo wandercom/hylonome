@@ -9,7 +9,13 @@ from tests.test_composition_measure_minimum import containing_column
 from tests.test_composition_shipped import composition_report
 from tests.test_composition_words_labels import word_layout
 
-pytestmark = [pytest.mark.browser, pytest.mark.browser_timeout(420)]
+pytestmark = pytest.mark.browser
+
+
+@pytest.mark.parametrize("marker,expected", [("browser", True), ("browser_timeout", False)])
+def test_word_break_cases_use_the_standard_browser_guard(request, marker, expected):
+    module = request.node.getparent(pytest.Module)
+    assert (module.get_closest_marker(marker) is not None) is expected
 
 
 def contents_fixture(library, language, source, scope, word, width, title="Map"):
