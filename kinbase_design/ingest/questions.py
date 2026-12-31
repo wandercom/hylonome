@@ -134,14 +134,17 @@ def render_questions(library,workspace,draft_id,questions):
     return [q for q in questions if q['visual']]
 
 
-def questions(workspace,draft_id):return [q for q in read_document(inside(folder(workspace,draft_id),'questions.json')) if q.get('visual',True)]
+def is_visual(question):return question.get('visual',True)
+
+
+def questions(workspace,draft_id):return [q for q in read_document(inside(folder(workspace,draft_id),'questions.json')) if is_visual(q)]
 
 
 def answer(library,workspace,draft_id,question_id,candidate_id):
     all_questions=read_document(inside(folder(workspace,draft_id),'questions.json'))
     question=next((q for q in all_questions if q['id']==identifier(question_id)),None)
-    if question is None:raise ValueError('Unknown visual question')
-    candidate=next((c for c in [*question['candidates'],*question.get('evidence_candidates',[])] if c['id']==identifier(candidate_id)),None)
+    if question is None or not is_visual(question):raise ValueError('Unknown visual question')
+    candidate=next((c for c in question['candidates'] if c['id']==identifier(candidate_id)),None)
     if candidate is None:raise ValueError('Unknown visual candidate')
     if candidate['value'] is None:raise ValueError('An unmeasured alternative is evidence, not an applicable value')
     document=load_draft(workspace,draft_id);apply_answer(document,question,candidate['value'])
