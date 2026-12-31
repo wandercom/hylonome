@@ -1,6 +1,6 @@
-"""Does the page's hooked markup honour each construct's semantic contract? Pure.
+"""Site structure observations and construct contract checks. Pure.
 
-The Vocabulary owns these contracts, so every finding points into the Vocabulary file.
+The Vocabulary owns the contracts. The worker collects first views separately.
 """
 import re
 from ..findings import Finding, pointer
@@ -22,9 +22,12 @@ def slot_element(definition, observed):
 
 
 def check(vocabulary, page, observed):
-    """Findings for one page's constructs; also returns hooks that are safe to resolve."""
+    """Return the page's first view alongside its construct findings."""
     file = f'vocabulary/{vocabulary["version"]}/vocabulary.json'
     findings = []
+    if observed.get('firstView'):
+        findings.append({'page': page, '_first_view': observed['firstView']})
+
     def add(kind, rule, path, seen, expected, message, target):
         finding = Finding(kind, rule, file, path, seen, expected, message).to_dict()
         finding.update(page=page, target=target, source='site')
