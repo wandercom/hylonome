@@ -12,10 +12,19 @@ from tests.test_composition_words_labels import word_layout
 pytestmark = pytest.mark.browser
 
 
-@pytest.mark.parametrize("marker,expected", [("browser", True), ("browser_timeout", False)])
-def test_word_break_cases_use_the_standard_browser_guard(request, marker, expected):
+@pytest.fixture(autouse=True)
+def require_rendered_page(request):
+    assert "page" in request.fixturenames
+
+
+@pytest.mark.parametrize("mobile,desktop", [("block", "contents"), ("contents", "block")])
+def test_word_break_cases_use_the_standard_browser_guard(
+        request, library, language, tmp_path, page, mobile, desktop):
+    """Changing the body box must preserve the mobile reference in either direction."""
     module = request.node.getparent(pytest.Module)
-    assert (module.get_closest_marker(marker) is not None) is expected
+    for marker, expected in (("browser", True), ("browser_timeout", False)):
+        assert (module.get_closest_marker(marker) is not None) is expected
+    assert_desktop_split(library, language, tmp_path, page, mobile, desktop, widths=(1280, 375))
 
 
 def contents_fixture(library, language, source, scope, word, width, title="Map"):
@@ -36,16 +45,16 @@ def contents_fixture(library, language, source, scope, word, width, title="Map")
     return document
 
 
-def observe_word(page, contract, scope, word, width):
+def observe_word(page, contract, scope, word, width, display="contents"):
     paragraph = page.locator(scope_selector(contract, scope))
     assert paragraph.count() == 1
     wrapper = scope_selector(contract, scope.partition(".")[0] + "~content")
-    assert paragraph.evaluate("""(e, selector)=>e.localName==='p' && e.childElementCount===0
-      && getComputedStyle(e).display==='contents' && getComputedStyle(e).fontSize==='16px'
-      && e.parentElement.matches(selector)""", wrapper)
+    assert paragraph.evaluate("""(e, [selector, display])=>e.localName==='p' && e.childElementCount===0
+      && getComputedStyle(e).display===display && getComputedStyle(e).fontSize==='16px'
+      && e.parentElement.matches(selector)""", [wrapper, display])
     observed = word_layout(paragraph)
     assert observed["text"] == word and observed["glyphs"] == len(word), observed
-    assert observed["width"] == 0, observed
+    assert observed["width"] == (width if display == "block" else 0), observed
     observed["block_width"] = paragraph.evaluate("e=>e.parentElement.getBoundingClientRect().width")
     assert observed["block_width"] == width, observed
     column = containing_column(paragraph)
@@ -78,22 +87,31 @@ def test_visible_split_targets_the_boxless_hero_body(library, language, tmp_path
     assert_split(report, document, "hero.body", 375, observed, available)
 
 
-def test_desktop_only_split_keeps_the_smallest_viewport_column(library, language, tmp_path, page):
+def assert_desktop_split(library, language, tmp_path, page, mobile, desktop, widths):
     source = tmp_path / "content.json"
     word = "Mossbridge234"
     document = contents_fixture(library, language, source, "hero.body", word, 240)
+    scope_properties(document, "hero.body")["display"] = mobile
     narrow = token(document, "probe", "wordnarrow", "dimension", "64px")
     document["overrides"] = [{"scope": "hero~content@lg", "reason": "Narrow the wrapper only at desktop",
                               "properties": {"width": narrow, "max-width": narrow}}]
+    if mobile != desktop:
+        document["overrides"].append({"scope": "hero.body@lg", "reason": "Change the containing block",
+                                      "properties": {"display": desktop}})
     contract = open_content(library, document, source, tmp_path / "page", page, width=375)
-    small, available = observe_word(page, contract, "hero.body", word, 240)
+    small, available = observe_word(page, contract, "hero.body", word, 240, mobile)
     assert small["lines"] == 1 and small["totalWidth"] < 240, small
     page.set_viewport_size({"width": 1280, "height": 900})
-    large, desktop = observe_word(page, contract, "hero.body", word, 64)
-    assert large["lines"] > 1 and desktop > available, (large, desktop, available)
-    report = composition_report(library, document["id"], tmp_path / "check", source, widths=(375, 1280))
+    large, column = observe_word(page, contract, "hero.body", word, 64, desktop)
+    assert large["lines"] > 1 and column > available, (large, column, available)
+    assert 64 < large["totalWidth"] < available, large
+    report = composition_report(library, document["id"], tmp_path / "check", source, widths=widths)
     measured = assert_split(report, document, "hero.body", 1280, large, available)
     assert measured["smallest_word_width"] == pytest.approx(small["totalWidth"], rel=0.01), measured
+
+
+def test_desktop_only_split_keeps_the_smallest_viewport_column(library, language, tmp_path, page):
+    assert_desktop_split(library, language, tmp_path, page, "contents", "contents", widths=(375, 1280))
 
 
 def test_oversized_contents_word_needs_review(library, language, tmp_path, page):
