@@ -1,5 +1,6 @@
 """No-JavaScript generate journey; every POST calls the CLI's application operation."""
 import mimetypes
+from pathlib import Path
 from .. import generate
 from ..artifacts import import_bytes
 from ..checks import CheckUnavailable
@@ -8,6 +9,8 @@ from ..ingest import summary,save_draft
 from ..ingest.staging import folder as draft_folder
 from ..storage import inside,identifier,parse_json
 from .ingest import fields
+
+KIND_BY_SUFFIX={'.json':'dtcg','.txt':'brief','.zip':'figma-export'}
 
 
 def handle(library,workspace,environ,segments,query,html):
@@ -29,7 +32,10 @@ def handle(library,workspace,environ,segments,query,html):
             data,upload=multipart(environ,('brief','artifacts'),require_file=False)
         else:data={k:v[0] for k,v in fields(environ).items()};upload=None
         artifacts=data.get('artifacts','').split()
-        if upload:artifacts.append(import_bytes(workspace,*upload,data.get('kind') or None))
+        if upload:
+            body,filename=upload
+            kind=data.get('kind') or KIND_BY_SUFFIX.get(Path(filename or '').suffix.lower())
+            artifacts.append(import_bytes(workspace,body,filename,kind))
         result=generate.start(library,workspace,data.get('brief',''),artifacts)
         return redirect('/generate/'+result['session']+'/interview')
     session=identifier(tail[0]);state=read(workspace,session);base='/generate/'+session
