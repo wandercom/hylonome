@@ -26,13 +26,26 @@
     const id=e.getAttribute('id');
     unique.set(id,!unique.has(id));
   }
+  // Long rows need a path for every item. Index siblings once per parent.
+  const positions=new Map();
+  const position=e=>{
+    if(!e.parentElement)return '';
+    if(!positions.has(e)){
+      const types=new Map();
+      for(const child of e.parentElement.children){
+        if(!types.has(child.tagName))types.set(child.tagName,[]);
+        types.get(child.tagName).push(child);
+      }
+      for(const same of types.values())same.forEach((child,i)=>positions.set(child,same.length>1?':nth-of-type('+(i+1)+')':''));
+    }
+    return positions.get(e);
+  };
   const path=e=>{
     const parts=[];
     for(let p=e;p&&p!==document.body;p=p.parentElement){
       const id=p.getAttribute('id');
       if(id&&unique.get(id)){parts.unshift(describe(p)+'#'+CSS.escape(id));break;}
-      const same=p.parentElement?[...p.parentElement.children].filter(c=>c.tagName===p.tagName):[];
-      parts.unshift(describe(p)+(same.length>1?':nth-of-type('+(same.indexOf(p)+1)+')':''));
+      parts.unshift(describe(p)+position(p));
     }
     return parts.join(' > ')||'body';
   };
@@ -43,13 +56,14 @@
 
   // Keep content below the fold, but discard hidden or clipped ink. A wrapper's
   // own width says nothing about how much of a line its text occupies.
-  const visible=(e,r,text=false)=>{
-    let left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=r.bottom;
+  const visible=(e,r,{text=false,clip=true}={})=>{
+    let {left,right,top,bottom}=r;
+    if(clip){left=Math.max(0,left);right=Math.min(innerWidth,right);top=Math.max(0,top);}
     if(!(right>left&&bottom>top)||getComputedStyle(e).visibility!=='visible')return null;
     for(let p=e;p;p=p.parentElement){
       const s=getComputedStyle(p);
       if(s.display==='none'||parseFloat(s.opacity)===0||s.contentVisibility==='hidden')return null;
-      if((p===e&&!text)||p===document.body||p===document.documentElement||s.display==='contents')continue;
+      if(!clip||(p===e&&!text)||p===document.body||p===document.documentElement||s.display==='contents')continue;
       if(s.overflowX==='visible'&&s.overflowY==='visible')continue;
       const box=p.getBoundingClientRect();
       if(s.overflowX!=='visible'){left=Math.max(left,box.left);right=Math.min(right,box.right);}
@@ -77,7 +91,7 @@
     range.setStart(node,text.length-text.trimStart().length);
     range.setEnd(node,text.trimEnd().length);
     for(const line of range.getClientRects()){
-      const rect=visible(e,line,true);
+      const rect=visible(e,line,{text:true});
       if(rect)marks.push({e,rect,line});
     }
   }
@@ -128,20 +142,104 @@
   // A neighbouring strip that repeats the controls' names is still labelling
   // the tools. Do not discard an unrelated paragraph just because it follows.
   const normalize=text=>text.normalize().toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu,'');
-  const name=e=>(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent).join('')||
-    e.getAttribute('aria-label')||[...e.labels||[]].map(l=>l.textContent).join('')||e.textContent||e.getAttribute('title');
+  const referenced=e=>(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent);
+  const name=e=>referenced(e).join('')||e.getAttribute('aria-label')||[...e.labels||[]].map(l=>l.textContent).join('')||
+    e.textContent||e.getAttribute('title');
+  const neighbours=group=>['previousElementSibling','nextElementSibling'].map(side=>{
+    let strip=group[side];
+    while(strip&&!occupied.has(strip))strip=strip[side];
+    return strip;
+  }).filter(strip=>strip&&!strip.matches(action+','+media)&&!strip.querySelector(action+','+media));
   for(const [group,role] of bands){
     if(role!=='toolbar')continue;
     const items=[...group.querySelectorAll(action)].filter(shown);
     if(!items.length)continue;
     const names=normalize(items.map(name).join(''));
-    for(const side of ['previousElementSibling','nextElementSibling']){
-      let strip=group[side];
-      while(strip&&!occupied.has(strip))strip=strip[side];
-      if(!strip||bands.has(strip)||strip.matches(action+','+media)||strip.querySelector(action+','+media))continue;
+    for(const strip of neighbours(group)){
+      if(bands.has(strip))continue;
       const labels=normalize(strip.textContent);
       if(labels&&(labels===names||labels===normalize(group.textContent)))bands.set(strip,'labels');
     }
+  }
+
+  // A clipped control still takes up space in its row. Keep the whole target,
+  // including a checkbox's clickable label, even past the edge of the viewport.
+  const laidOut=e=>visible(e,e.getBoundingClientRect(),{clip:false});
+  const switches='input[type="checkbox"],input[type="radio"]';
+  const choices=toggles+',a[href],[role~="link" i],input[type="submit"],input[type="reset"],input[type="image"]';
+  const targets=new Map();
+  for(const control of document.body.querySelectorAll(choices)){
+    const associated=control.closest('label')?.control;
+    if(associated&&associated!==control&&associated.matches(switches))continue;
+    const labels=control.matches(switches)?[...control.labels||[]].filter(laidOut):[];
+    // An external label strip names the inputs without moving their boxes.
+    const local=labels.find(e=>e.contains(control))||labels.find(e=>e.parentElement===control.parentElement);
+    const target=local||(laidOut(control)?control:labels[0]);
+    if(!target||target.parentElement?.closest(choices))continue;
+    targets.set(target,{target,control,labels});
+  }
+  // Assign each target to its nearest shared box. Single-control wrappers
+  // disappear, but neighbouring toolbars never become one larger row.
+  const counts=new Map(),rows=new Map();
+  for(const e of targets.keys()){
+    for(let p=e.parentElement;p&&p!==document.documentElement;p=p.parentElement)
+      counts.set(p,(counts.get(p)||0)+1);
+  }
+  for(const member of targets.values()){
+    let group=member.target.parentElement;
+    while(group&&((counts.get(group)||0)<2||getComputedStyle(group).display==='contents'))group=group.parentElement;
+    if(!group)continue;
+    if(!rows.has(group))rows.set(group,[]);
+    rows.get(group).push(member);
+  }
+  const state=e=>{
+    if(e.matches(switches))return e.indeterminate?'mixed':e.checked?'on':'off';
+    for(const attr of ['aria-checked','aria-pressed','aria-selected']){
+      const value=e.getAttribute(attr)?.trim().toLowerCase();
+      if(value==='true'||value==='false')return value==='true'?'on':'off';
+      if(value==='mixed')return value;
+    }
+    return null;
+  };
+  const textOf=e=>(e.innerText||'').trim().replace(/\s+/g,' ');
+  const caption=e=>referenced(e).join(' ').trim()||e.getAttribute('aria-label')?.trim()||e.getAttribute('title')?.trim()||'';
+  const controlRows=[];
+  for(const [group,members] of rows){
+    const orientation=group.getAttribute('aria-orientation')?.trim().toLowerCase();
+    if(members.length<2||!shown(group)||orientation==='vertical')continue;
+    const s=getComputedStyle(group),flex=s.display.endsWith('flex'),horizontal=s.writingMode.startsWith('horizontal');
+    if(flex&&s.flexDirection.startsWith('row')!==horizontal)continue;
+    if(prose.has(group)&&!group.matches(toolbar+','+nav+',[role~="group" i]'))continue;
+    // A grid with a prescribed number of columns places controls in tracks
+    // by design. Auto-fit and auto-fill can break a row as space changes.
+    const grid=s.display.endsWith('grid')&&orientation!=='horizontal'&&
+      !/auto-(fit|fill)/.test(group.computedStyleMap?.().get('grid-template-columns'));
+    const items=members.map(({target,control,labels})=>{
+      const value=control.matches('input[type="button"],input[type="reset"],input[type="submit"]')?control.value:'';
+      const label=textOf(target)||labels.map(textOf).join(' ').trim()||value?.trim()||
+        control.getAttribute('alt')?.trim()||caption(control)||caption(target);
+      const role=target===control?null:control.getAttribute('role')?.trim().toLowerCase()||control.type;
+      const choice=item(target,role);
+      if(target!==control)choice.control=path(control);
+      return {...choice,label,state:state(control)};
+    });
+    const names=normalize(items.map(i=>i.label).join(''));
+    const labelRows=[];
+    for(let p=group;p&&counts.get(p)===members.length;p=p.parentElement){
+      for(const e of neighbours(p)){
+        const text=textOf(e);
+        if(bands.get(e)==='labels'||names&&normalize(text)===names)
+          labelRows.push({...item(e,'labels'),text,labels:[...e.children].filter(laidOut).map(textOf)});
+      }
+    }
+    const r=group.getBoundingClientRect(),border=parseFloat(s.borderLeftWidth)+parseFloat(s.borderRightWidth);
+    // clientWidth is rounded (and zero on inline boxes). Retain subpixel edges.
+    const scrollbar=group.clientWidth&&group.offsetWidth?Math.max(0,group.offsetWidth-group.clientWidth-border):0;
+    const rtl=horizontal?s.direction==='rtl':s.writingMode.endsWith('-rl');
+    controlRows.push({...item(group),label:caption(group),items,label_rows:labelRows,
+      from_right:rtl!==(flex&&s.flexDirection.endsWith('reverse')),wrap_reverse:flex&&s.flexWrap==='wrap-reverse',
+      layout:flex?'flex':grid?'grid':'flow',inner_left:r.left+group.clientLeft,
+      available_width:Math.max(0,r.width-border-scrollbar),scroll_width:group.scrollWidth,overflow_x:s.overflowX});
   }
 
   const excluded=e=>{
@@ -182,5 +280,5 @@
   };
   const results=select(result).filter(e=>main.contains(e)&&!excluded(e));
   const firstView={viewport,bands:leading,content,results:initial(results),actions:initial(actions)};
-  return {constructs, orphans, firstView};
+  return {constructs, orphans, firstView, controlRows};
 }
