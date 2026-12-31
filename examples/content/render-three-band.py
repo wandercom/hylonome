@@ -4,6 +4,7 @@ Run from a clean Hylonome source release using an installed kinbase-design.
 This script never reads a user's configured library or private workspace.
 """
 import argparse
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -11,8 +12,45 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def create_editorial(library):
+    from kinbase_design.ingest.documents import read_document, write_document
+    from kinbase_design.ingest.provenance import revised_shared
+    from kinbase_design.language.versions import digest
+    from kinbase_design.storage import inside, load_language, save_language
+
+    lantern = load_language(library, "lantern")
+    version = digest(lantern)
+    source = library / "languages" / "lantern"
+    records = inside(source, "provenance", version + ".json")
+    prior = read_document(records) if records.is_file() else {}
+
+    doc = deepcopy(lantern)
+    doc["id"] = "editorial"
+    doc["name"] = "Editorial Example"
+    paper = "#fefefe"
+    doc["style"]["color"]["paper"]["$value"] = paper
+    method = f"Forked from lantern@{version} with lighter paper {paper}"
+    doc["provenance"] = {"kind": "chosen", "method": method}
+    provenance = revised_shared(lantern, doc, prior, "three-band-example")
+
+    # The first save and its evidence are separate writes. Publish them together.
+    target = library / "languages" / "editorial"
+    if target.exists():
+        raise FileExistsError(target)
+    with TemporaryDirectory(dir=library, prefix=".editorial-") as temporary:
+        staging = Path(temporary)
+        editorial = staging / "languages" / "editorial"
+        assets = source / "assets"
+        if assets.is_dir():
+            shutil.copytree(assets, editorial / "assets")
+        saved = save_language(staging, "editorial", doc, reason=method)
+        write_document(inside(editorial, "provenance", saved["version"] + ".json"), provenance)
+        editorial.rename(target)
 
 
 def main():
@@ -34,17 +72,7 @@ def main():
         shutil.copytree(shipped / "languages" / language, library / "languages" / language)
     shutil.copytree(shipped / "vocabulary" / "v7", library / "vocabulary" / "v7")
     shutil.copy2(shipped / "FONT-LICENSE.txt", library / "FONT-LICENSE.txt")
-    # Use the shipped Lantern assets and vocabulary with a distinctly
-    # identified synthetic third variant. Do not copy immutable snapshots
-    # from a different language into the new language's version history.
-    source = library / "languages" / "lantern"
-    target = library / "languages" / "editorial"
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns("versions", "provenance", "revisions.json", "working.lock"))
-    doc = json.loads((target / "working.json").read_text())
-    doc["id"] = "editorial"
-    doc["name"] = "Editorial Example"
-    doc["style"]["color"]["paper"]["$value"] = "#fefefe"
-    (target / "working.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    create_editorial(library)
     env = {key: value for key, value in os.environ.items()
            if key not in ("KINBASE_DESIGN_LIBRARY", "KINBASE_DESIGN_WORKSPACE", "KINBASE_DESIGN_LLM_COMMAND", "PYTHONPATH")}
     out = root / "page"
