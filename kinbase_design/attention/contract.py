@@ -1,10 +1,11 @@
 """Load an attention contract and check that its markers can be told apart."""
+from decimal import Context, Decimal, MAX_PREC, MIN_EMIN
 from itertools import combinations
 from math import inf
 from ..checks.math import color, contrast
 from ..findings import Finding, location, pointer
 from ..ingest.quantize import delta_e
-from ..storage import identifier, inside, read_json
+from ..storage import JsonFloat, identifier, inside, read_json
 from .text import as_seen, says, visible
 
 SCHEMA = 'kinbase-attention-contract/1'
@@ -30,7 +31,7 @@ COLOR_VISION = {
 
 
 def load(library, version='v1'):
-    contract = read_json(inside(library, 'attention', identifier(version), 'attention.json'))
+    contract = read_json(inside(library, 'attention', identifier(version), 'attention.json'), keep_float_text=True)
     if not isinstance(contract, dict) or contract.get('schema') != SCHEMA:
         raise ValueError('Expected an attention contract with schema ' + SCHEMA)
     return contract
@@ -67,7 +68,16 @@ def opaque(value):
     return rgba is not None and rgba[3] == 1 and all(0 <= channel <= 1 for channel in rgba[:3])
 
 
+def decimal_amount(value):
+    """Use the written number when available, including exponents too small for a float."""
+    if type(value) is JsonFloat:
+        return Context(prec=MAX_PREC, Emin=MIN_EMIN).create_decimal(value.literal)
+    return Decimal(str(value) if type(value) is float else value)
+
+
 def amount(value):
+    if type(value) is JsonFloat:
+        return decimal_amount(value) >= 0
     return type(value) in (int, float) and 0 <= value < inf
 
 

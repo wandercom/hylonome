@@ -41,15 +41,23 @@ def whole(text):
     return int(text)
 
 
-def parse_json(data):
+class JsonFloat(float):
+    """Keep the decimal spelling for exact comparisons while still encoding as a JSON number."""
+    def __new__(cls, text):
+        value = super().__new__(cls, finite(text))
+        value.literal = text
+        return value
+
+
+def parse_json(data, *, keep_float_text=False):
     """JSON that comes from outside, as text or bytes: every number in it can be used and written out again."""
-    return json.loads(data, parse_float=finite, parse_int=whole, parse_constant=refuse_number)
+    return json.loads(data, parse_float=JsonFloat if keep_float_text else finite, parse_int=whole, parse_constant=refuse_number)
 
 
-def read_json(path, max_bytes=MAX_JSON_BYTES):
+def read_json(path, max_bytes=MAX_JSON_BYTES, *, keep_float_text=False):
     if path.stat().st_size > max_bytes:
         raise ValueError(f"JSON exceeds size limit: {path.name}")
-    return parse_json(path.read_text(encoding="utf-8"))
+    return parse_json(path.read_text(encoding="utf-8"), keep_float_text=keep_float_text)
 
 
 def _remove_after_error(path, error):

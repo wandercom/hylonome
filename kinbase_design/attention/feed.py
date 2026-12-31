@@ -1,5 +1,6 @@
 """Assign a level from facts, then check what was shown, where, and what it cost."""
 from datetime import datetime
+from decimal import Context, Decimal, MAX_EMAX, MAX_PREC, MIN_EMIN
 from pathlib import Path
 import re
 from ..findings import Finding, location, pointer
@@ -14,16 +15,47 @@ ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/#-]*')
 NUMBERED = re.compile(r'(?m)^\s*\d+[.)]\s')
 STEP_STATES = ('done', 'doing', 'next')
 ID_RULE = 'letters, digits and . _ : / # -, starting with a letter or digit'
+# Besides a point or comma, fromisoformat accepts HH:MM:SS:digits and compact HHMMSSdigits.
+FRACTION = re.compile(r'(?:\d\d(?::?\d\d){0,2}[.,]|\d\d:\d\d:\d\d:|\d{6}(?=\d\d))(\d+)', re.ASCII)
+# Keep all input digits through addition, subtraction and conversion from hours to seconds.
+TIME = Context(prec=MAX_PREC, Emin=MIN_EMIN, Emax=MAX_EMAX)
+
+
+def clock_start(value):
+    """Skip the date and its one separator, which can itself be a sign, digit or decimal point."""
+    if value[4] == 'W':
+        # A basic week date can omit the weekday. A numeric separator precedes pairs of clock digits.
+        digits = re.match(r'[0-9]*', value[7:]).end()
+        if digits < 2:
+            return 8 + digits
+        return 8 if digits % 2 else 9
+    if value[4:6] == '-W':
+        return 11 if value[8] == '-' and value[10] not in '0123456789' else 9
+    return 11 if value[4] == '-' else 9
+
+
+def seconds(whole, clock):
+    """Attach the full fraction, even on a clock or offset that omits minutes or seconds."""
+    fraction = FRACTION.match(clock)
+    return Decimal(f'{whole}.{fraction[1]}') if fraction else Decimal(whole)
 
 
 def moment(value, name):
+    """UTC seconds. fromisoformat validates the spelling but truncates both fractions to microseconds."""
     try:
         parsed = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValueError(f'{name} must be an ISO 8601 time') from None
     if parsed.tzinfo is None:
         raise ValueError(f'{name} must carry a time zone')
-    return parsed
+    clock, sign, zone = re.split(r'([Z+-])', value[clock_start(value):], maxsplit=1)
+    whole = parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60 + parsed.second
+    local = seconds(whole, clock)
+    if sign == 'Z':
+        return local
+    # A subsecond offset alone becomes UTC in datetime, so take its sign from the input too.
+    offset = seconds(abs(parsed.utcoffset()).seconds, zone)
+    return TIME.add(local, offset) if sign == '-' else TIME.subtract(local, offset)
 
 
 def is_id(value):
@@ -82,16 +114,18 @@ def loss_time(ask):
     return moment(ask['loss']['by'], 'by') if ask.get('loss') else None
 
 
-def level_of(contract, item, at):
+def level_of(item, at, window):
     """The only place a level comes from. Senders state facts; none of them is a level."""
     ask = item.get('ask')
     if ask:
         if ask['state'] != 'open':
             return 'record'
-        by, window = loss_time(ask), contract['limits']['now_within_hours'] * 3600
-        if by and by <= at:
+        by = loss_time(ask)
+        if by is None:
+            return 'can-wait'
+        if by <= at:
             return 'record'  # What would be lost is already lost, so nothing here is worth an interruption.
-        return 'now' if by and says(ask['loss'].get('what')) and (by - at).total_seconds() <= window else 'can-wait'
+        return 'now' if says(ask['loss'].get('what')) and TIME.subtract(by, at) <= window else 'can-wait'
     if item.get('replies_to'):
         return 'reply'
     return 'news' if says(item.get('changes')) else 'record'
@@ -110,8 +144,9 @@ def ordered(contract, feed):
     oldest does, so an item never moves because another one arrived.
     """
     at = moment(feed['at'], 'at')
+    window = TIME.multiply(contracts.decimal_amount(contract['limits']['now_within_hours']), 3600)
     ranks = {level['id']: rank for rank, level in enumerate(contract['levels'])}
-    placed = [(level_of(contract, item, at), item) for item in feed['items']]
+    placed = [(level_of(item, at, window), item) for item in feed['items']]
     return sorted(placed, key=lambda pair: (ranks[pair[0]], moment(
         pair[1]['ask']['loss']['by'] if pair[0] == 'now' else pair[1]['at'], 'at')))
 
@@ -121,12 +156,27 @@ def repeated(placed):
 
     The answered one stands, then the most urgent, then the oldest, so a repeat never hides a loss.
     """
-    asks = [item for _, item in placed if item.get('ask') and item['ask']['state'] in {'open', 'answered'}]
-    standing, again = {}, {}
-    for item in sorted(asks, key=lambda item: item['ask']['state'] != 'answered'):
-        decision = item['ask'].get('decision')
-        if is_id(decision) and standing.setdefault(decision.casefold(), item) is not item:
-            again[id(item)] = standing[decision.casefold()]['id']
+    def priority(pair):
+        level, item = pair
+        created = moment(item['at'], 'at')
+        if item['ask']['state'] == 'answered':
+            return 0, created
+        if level == 'now':
+            return 1, loss_time(item['ask']), created
+        return (2 if level == 'can-wait' else 3), created
+
+    decisions, again = {}, {}
+    for level, item in placed:
+        ask = item.get('ask')
+        if ask and ask['state'] in {'open', 'answered'} and is_id(ask.get('decision')):
+            decisions.setdefault(ask['decision'].casefold(), []).append((level, item))
+    for asks in decisions.values():
+        if len(asks) == 1:
+            continue
+        _, winner = min(asks, key=priority)
+        for _, item in asks:
+            if item is not winner:
+                again[id(item)] = winner['id']
     return again
 
 
@@ -293,7 +343,7 @@ def assess(contract, feed, file='feed.json'):
         if ask and ask['state'] == 'open':
             if ask.get('loss') and not says(ask['loss'].get('what')):
                 add('loss', [*at, 'ask', 'loss', 'what'], 'what is lost, and by when', 'A deadline that costs nothing is not a loss.')
-            if ask.get('loss') and loss_time(ask) <= moment(feed['at'], 'at'):
+            if level == 'record':  # Only an elapsed loss puts an open ask on the record.
                 add('loss-elapsed', [*at, 'ask', 'loss', 'by'], 'a time still to come, or the ask closed as expired',
                     'The loss has happened. Close the ask, and open a new one only if something can still be saved.')
             answer_findings(contract, ask, [*at, 'ask'], add)
