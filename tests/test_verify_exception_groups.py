@@ -9,7 +9,8 @@ import json
 import pytest
 
 from tests.m4_support import inventory_document
-from tests.test_m6_verify import blocking, verify
+from tests.support import pointer_value
+from tests.test_m6_verify import blocking, harbor, verify
 from tests.test_verify_empty_space import WIDTHS, site
 
 PINE = {"scope": "pine/page", "rule": "off-language-space", "reason": "Inset beside the map"}
@@ -24,7 +25,7 @@ def verify_pages(library, language, tmp_path):
 
     from tests.m2_support import confined, png, read_json
 
-    def run(pages, exceptions, code):
+    def run(pages, exceptions, code, *, reference=language["id"]):
         document = inventory_document()
         document["pages"] = [{"id": page.stem, "path": page.name} for page in pages]
         document["exceptions"] = exceptions
@@ -32,7 +33,7 @@ def verify_pages(library, language, tmp_path):
         inventory.write_text(json.dumps(document))
         out = tmp_path / "verified"
         extra = [arg for page in pages[1:] for arg in ("--page", page)]
-        report = verify(library, language["id"], pages[0], *extra, "--inventory", inventory,
+        report = verify(library, reference, pages[0], *extra, "--inventory", inventory,
                         "--out", out, "--no-javascript", code=code)
         assert read_json(confined(out, "report.json")) == report
         assert [item["id"] for item in report["checked"]["pages"]] == [page.stem for page in pages]
@@ -121,6 +122,86 @@ def test_equal_padding_and_gap_still_have_distinct_findings(verify_pages, tmp_pa
         assert_occurrences(finding, "path", WIDTHS)
     padding = next(f for f in issues if f["measured"]["property"] == "padding")
     assert {item["measured"]["element"] for item in padding["evidence"]} == {"p#map", "p#key"}
+
+
+@pytest.mark.browser
+@pytest.mark.browser_timeout(300)
+@pytest.mark.parametrize("count", [2, 10], ids=["small-report", "full-site"])
+def test_harbor_contrast_report_keeps_each_page_and_surface(verify_pages, harbor, tmp_path, count):
+    # Unhooked text cites the whole language. Twelve surfaces on ten pages
+    # would repeat that document 120 times in the indented report.
+    shades = range(160, 220, 5)
+    body = "".join(f'<p style="padding:8px;color:white;background:rgb({n},{n},{n})">Trail map</p>'
+                   for n in shades)
+    pages = [site(tmp_path, body, f"trail-{i}") for i in range(count)]
+    exception = {"scope": "trail-0/page", "rule": "contrast", "reason": "Map key"}
+    report = verify_pages(pages, [exception], code=1, reference=harbor["id"])
+    assert report["accepted"] is False
+    assert len(blocking(report, "contrast")) == (count - 1) * len(shades)
+    for page in pages:
+        issues = [f for f in report["findings"] if f["rule"] == "contrast" and f["page"] == page.stem]
+        assert len(issues) == len(shades)
+        assert len({f["measured"] for f in issues}) == len(shades)
+        for finding in issues:
+            assert finding["type"] == "violation" and finding["target"] == "page"
+            assert finding["exception"] == ("inventory:/exceptions/0" if page == pages[0] else None)
+            assert finding["file"] == "languages/harbor/working.json" and finding["pointer"] == ""
+            observed = finding["observed"]
+            if count == 10:
+                assert observed["$ref"].startswith("#/summary/")
+                observed = pointer_value(report, observed["$ref"].removeprefix("#"))
+            assert observed == harbor
+            assert_occurrences(finding, page.stem, WIDTHS)
+
+
+@pytest.mark.parametrize("surfaces, pages", [(2, 1), (80, 1), (80, 2)])
+def test_unsplit_site_keeps_observations_inline(harbor, surfaces, pages):
+    from kinbase_design.checks.grouping import group_rendered, share_site_observations, site_grouping
+    from tests.test_grouped_report_size import finding
+
+    # Even a large report can consist entirely of issues the preview
+    # grouping already distinguished. No page or value has split here.
+    rows = [finding(harbor, 1.0, page=f"trail-{n % pages}", target="page", _context={"surface": [n / 255] * 3 + [1]})
+            for n in range(surfaces)]
+    with site_grouping() as splits:
+        groups = group_rendered(rows)
+    summary = {}
+    share_site_observations(groups, summary, splits)
+    assert summary == {}
+    assert [group["observed"] for group in groups] == [harbor] * surfaces
+    assert groups == group_rendered(rows)
+
+
+def test_large_site_shares_only_exact_observations_from_the_same_source(tmp_path):
+    from kinbase_design.checks.grouping import group_rendered, share_site_observations, site_grouping
+    from kinbase_design.findings import report
+    from kinbase_design.storage import read_json, write_json
+    from tests.test_grouped_report_size import finding
+
+    text = "é" * 220_000
+    value = {"text": text, "v": 1}
+    rows = [finding(value, 1, page=f"trail-{i}") for i in range(10)]
+    rows[-1]["observed"] = {"v": 1, "text": text}
+    variants = [finding({"text": text, "v": True}, 2, page="trail-0"),
+                finding(value, 3, page="trail-0", pointer="/other"),
+                finding(value, 4, page="trail-0", file="other.json"),
+                finding(None, 5, page="trail-0")]
+    with site_grouping() as splits:
+        groups = group_rendered([*rows, *variants])
+    summary = {}
+    share_site_observations(groups, summary, splits)
+    path = tmp_path / "report.json"
+    write_json(path, {**report("synthetic", groups), "summary": summary})
+    saved = read_json(path)
+    assert saved["summary"]["observations"] == [value]
+    assert [f["page"] for f in saved["findings"]] == [row["page"] for row in rows]
+    assert all(f["observed"] == {"$ref": "#/summary/observations/0"} for f in saved["findings"])
+    assert all(row["observed"] == value for row in rows)
+    evidence = saved["findings"][0]["evidence"]
+    assert "observed" not in evidence[0]
+    for item, original in zip(evidence[1:], variants, strict=True):
+        assert (item["file"], item["pointer"]) == (original["file"], original["pointer"])
+        assert json.dumps(item["observed"], sort_keys=True) == json.dumps(original["observed"], sort_keys=True)
 
 
 def test_preview_still_groups_different_pages_and_colors_as_evidence():
