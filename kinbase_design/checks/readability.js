@@ -1,53 +1,87 @@
 (all,{identity,visible,visibleLines,context,column})=>{
-  const result={words:[],labelPairs:[]},groups=new Map(),widths=new Map(),anonymousItems=[];
+  const result={words:[],labelPairs:[]},groups=new Map(),widths=new Map();
   const contentWidth=e=>{const s=getComputedStyle(e);return Math.max(0,e.getBoundingClientRect().width-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)-parseFloat(s.borderLeftWidth)-parseFloat(s.borderRightWidth));};
   const block=e=>{while(e.parentElement&&['inline','contents'].includes(getComputedStyle(e).display))e=e.parentElement;return e;};
-  const renderedText=node=>{
-    const e=node.parentElement;
-    if(visible(e))return true;
-    if(getComputedStyle(e).display!=='contents')return false;
-    // A contents element has no box of its own. Its text can still paint in the block.
+  const renderedText=(node,anonymous)=>{
+    const e=node.parentElement,style=getComputedStyle(e);
+    if(!anonymous&&style.display!=='contents')return visible(e);
+    // Visibility is inherited, but a contents slot can restore it under a hidden parent.
+    if(style.visibility!=='visible')return false;
     for(let p=e;p;p=p.parentElement){
       const s=getComputedStyle(p);
-      if(s.display==='none'||s.visibility!=='visible'||parseFloat(s.opacity)===0)return false;
+      if(s.display==='none'||parseFloat(s.opacity)===0)return false;
     }
     // Keep laid-out text for the smallest viewport, even when all its lines are clipped.
     const range=document.createRange();range.selectNodeContents(node);
     return [...range.getClientRects()].some(r=>r.width>0&&r.height>0);
   };
-  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let order=0;
-  for(let node=walker.nextNode();node;node=walker.nextNode(),order++){
-    const e=node.parentElement;if(e.closest('script,style')||!renderedText(node))continue;
-    const owner=block(e),slot=e.closest('[data-kd-slot]'),source=slot&&owner.contains(slot)?slot:owner;
-    // Inline slots share their block's text flow. Direct grid/flex text has an anonymous item.
-    const anonymous=e!==owner&&['grid','inline-grid','flex','inline-flex'].includes(getComputedStyle(owner).display);
-    const flow=anonymous?node:owner;
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT);
+  let order=-1,item=null;
+  for(let node=walker.nextNode();node;node=walker.nextNode()){
+    if(node.nodeType===Node.ELEMENT_NODE){
+      // Even an empty box ends an anonymous item. Boxless slots share its text flow.
+      if(item&&node.getClientRects().length)item=null;
+      continue;
+    }
+    order++;
+    const e=node.parentElement;if(e.closest('script,style'))continue;
+    const owner=block(e),anonymous=['grid','inline-grid','flex','inline-flex'].includes(getComputedStyle(owner).display);
+    if(anonymous){
+      if(item?.owner!==owner){
+        if(!owner.getClientRects().length)continue;
+        item={owner,nodes:[]};
+      }
+      // Hidden text can still take up space in the same item as visible text.
+      item.nodes.push(node);
+    }
+    const flow=anonymous?item:owner;
     let group=groups.get(flow);
+    if(!renderedText(node,anonymous)){
+      // Collapsed whitespace within the item still separates words.
+      if(anonymous&&group&&node.textContent)group.text+=' ';
+      continue;
+    }
+    const slot=e.closest('[data-kd-slot]'),source=slot&&owner.contains(slot)?slot:owner;
     if(!group){
       group={owner,text:'',parts:[],last:order-1};groups.set(flow,group);
-      if(anonymous)anonymousItems.push({node,group,box:document.createElement('span')});
     }
-    if(group.last!==order-1)group.text+=' ';
+    if(!anonymous&&group.last!==order-1)group.text+=' ';
     group.parts.push({node,order,source,start:group.text.length,end:group.text.length+node.textContent.length});
     group.text+=node.textContent;group.last=order;
   }
-  // Give anonymous items neutral boxes just long enough to measure their used widths
-  // and side-by-side peers. Always read line ranges from the original text nodes.
-  try{
-    for(const {node,box} of anonymousItems){
-      box.appendChild(document.createElement('span')).textContent=node.textContent;
-      node.replaceWith(box);
+  // Use one box per anonymous item. Mark the other text positions so each node
+  // goes back to its original slot before reading line ranges.
+  const replacements=new Map(),columns=new Map();
+  const textStyles=['fontFamily','fontSize','fontStyle','fontWeight','fontStretch','fontVariant','lineHeight',
+    'letterSpacing','wordSpacing','textTransform','whiteSpace','wordBreak','overflowWrap'];
+  for(const [flow,group] of groups){
+    if(flow===group.owner)continue;
+    const box=document.createElement('span');box.style.all='unset';group.box=box;
+    for(const node of flow.nodes){
+      // Keep each slot's text metrics when the item's width depends on its content.
+      const span=box.appendChild(document.createElement('span')),s=getComputedStyle(node.parentElement);
+      span.style.all='unset';
+      for(const key of textStyles)span.style[key]=s[key];
+      span.textContent=node.textContent;
+      replacements.set(node===group.parts[0].node?box:document.createComment(''),node);
     }
-    for(const {group,box} of anonymousItems){
-      group.blockWidth=contentWidth(box);
-      group.availableWidth=column(box.firstElementChild,true).columnWidth;
+  }
+  try{
+    for(const [replacement,node] of replacements)node.replaceWith(replacement);
+    // A real column can itself be beside an anonymous item.
+    for(const group of groups.values()){
+      if(group.box)group.blockWidth=contentWidth(group.box);
+      for(const part of group.parts){
+        const source=group.box?.firstElementChild??part.source;
+        if(!columns.has(source))columns.set(source,column(source,true).columnWidth);
+        part.availableWidth=columns.get(source);
+      }
     }
   }finally{
-    for(const {node,box} of anonymousItems)if(box.parentElement)box.replaceWith(node);
+    for(const [replacement,node] of replacements)if(replacement.parentNode)replacement.replaceWith(node);
   }
   for(const group of groups.values()){
     const owner=group.owner,blockWidth=group.blockWidth??contentWidth(owner);
-    const availableWidth=group.availableWidth??column(group.parts[0].source,true).columnWidth;
     for(const match of group.text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)){
       const start=match.index,end=start+match[0].length,parts=group.parts.filter(p=>p.end>start&&p.start<end);
       if(!parts.length)continue;
@@ -58,7 +92,7 @@
         // Both ends identify a word even when a breakpoint changes the containing block.
         const a=Math.max(start,first.start),b=Math.min(end,last.end);
         const key=[first.order,a-first.start,last.order,b-last.start].join(':');
-        result.words.push({...identity(first.source),key,word:group.text.slice(a,b),lines:count,wordWidth,blockWidth,availableWidth});
+        result.words.push({...identity(first.source),key,word:group.text.slice(a,b),lines:count,wordWidth,blockWidth,availableWidth:first.availableWidth});
       };
       let wordWidth=0,runWidth=0,first=parts[0],last;
       for(const part of parts){
