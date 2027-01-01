@@ -180,6 +180,102 @@ def test_apply_keeps_a_use_that_was_chosen_or_supplied_after_a_copy(site, record
     assert site.broken() == {STAND_IN: "violation"}
 
 
+CHOSEN = {"kind": "chosen", "choice": "question/candidate"}
+SUPPLIED = {"kind": "source", "artifact": "artifact-1", "location": ""}
+
+
+def settle(site, pointer, reference, record, at=None):
+    """Record a value as a person's choice or a source's, in the place of whatever the last apply recorded."""
+    put(site.folder / "working.json", pointer, reference)
+    provenance = site.read("provenance")
+    provenance.pop(pointer, None)
+    provenance[at or pointer] = record
+    (site.folder / "provenance.json").write_text(json.dumps(provenance))
+
+
+@pytest.fixture
+def copied(tmp_path, monkeypatch):
+    """A draft whose media size is a private copy, with a size that is not yet mapped to media and a plain one."""
+    site = Site(tmp_path, SHEET % "--text-size-media: 20px; --plain-size: 21px;")
+    for subject in ("css.text-size-media", "css.plain-size"):
+        graph.choose(site.workspace, site.vocabulary, "site", subject, "Reviewer", gap="Not reviewed")
+        del site.mappings[subject]
+    site.certify(monkeypatch)
+    site.draft()
+    assert at(site.read("working"), STAND_IN).startswith("{stand-in.")
+    return site
+
+
+def map_media_size(site, monkeypatch):
+    site.mappings["css.text-size-media"] = {"property": "font-size", "role": "media"}
+    site.certify(monkeypatch)
+
+
+@pytest.mark.parametrize("applied", [False, True], ids=["mapped-first", "applied-first"])
+@pytest.mark.parametrize("reference, record, above", [
+    ("{css.text-size-title}", CHOSEN, None), ("{css.plain-size}", CHOSEN, "/roles/media/neutral"), ("{css.plain-size}", SUPPLIED, None),
+], ids=["chosen", "chosen-above", "supplied"])
+def test_a_new_mapping_keeps_a_copied_treatment_that_was_settled_since(copied, monkeypatch, applied, reference, record, above):
+    settle(copied, STAND_IN, reference, record, above)
+    if applied:
+        copied.apply()  # The choice leaves the baseline before the mapping arrives.
+    map_media_size(copied, monkeypatch)
+    for _ in range(2):
+        result = copied.apply()
+        assert at(copied.read("working"), STAND_IN) == reference
+        assert STAND_IN not in {item["pointer"] for item in result["meaning"]["placed"]}
+        provenance = copied.read("provenance")
+        assert provenance.get(STAND_IN, provenance.get(above)) == record
+    # The treatments that nobody settled take the new mapping.
+    assert at(copied.read("working"), "/roles/media/muted/font-size") == "{css.text-size-media}"
+    copied.save()
+    assert copied.broken() == {STAND_IN: "violation"}
+
+
+def test_a_new_mapping_replaces_a_copy_and_an_earlier_placement(copied, monkeypatch):
+    map_media_size(copied, monkeypatch)
+    copied.apply()
+    assert at(copied.read("working"), STAND_IN) == "{css.text-size-media}"
+    del copied.mappings["css.text-size-media"]
+    copied.mappings["css.plain-size"] = {"property": "font-size", "role": "media"}
+    copied.certify(monkeypatch)
+    copied.apply()
+    assert at(copied.read("working"), STAND_IN) == "{css.plain-size}"
+    copied.save()
+    assert copied.broken() == {}
+
+
+def test_a_choice_over_an_earlier_placement_is_kept_and_reported(copied, monkeypatch):
+    map_media_size(copied, monkeypatch)
+    copied.apply()
+    # Advice against the chosen token's own mapping must not hide the certified one.
+    graph.choose(copied.workspace, copied.vocabulary, "site", "css.plain-size", "Reviewer",
+                 meaning={"property": "font-size", "role": "title"})
+    settle(copied, STAND_IN, "{css.plain-size}", CHOSEN)
+    copied.apply()
+    assert at(copied.read("working"), STAND_IN) == "{css.plain-size}"
+    copied.save()
+    found = [f for f in meaning.check(copied.library, copied.workspace, "trial", "site")["findings"]
+             if f["rule"] == "meaning-contract" and f["pointer"] == STAND_IN]
+    assert [(f["type"], f["message"].split()[0]) for f in found] == [
+        ("coverage", "css.plain-size"), ("violation", "css.text-size-media")]
+
+
+def test_a_mapping_that_only_stands_in_is_not_broken_by_a_choice(copied):
+    # No mapping names a muted text colour or a title family, so a choice there breaks none.
+    document = copied.read("working")
+    document["style"]["mine"] = {"quiet": {"$type": "color", "$value": "#555555"},
+                                 "serif": {"$type": "fontFamily", "$value": ["Georgia", "serif"]}}
+    (copied.folder / "working.json").write_text(json.dumps(document))
+    choices = {"/roles/body/muted/color": "{mine.quiet}", "/roles/title/neutral/font-family": "{mine.serif}"}
+    for pointer, reference in choices.items():
+        settle(copied, pointer, reference, CHOSEN)
+    copied.apply()
+    assert {pointer: at(copied.read("working"), pointer) for pointer in choices} == choices
+    copied.save()
+    assert copied.broken() == {}
+
+
 def test_two_families_are_held_to_their_roles(tmp_path, monkeypatch):
     site = Site(tmp_path, SHEET % '--font-title: "Fixture Serif", serif;')
     site.certify(monkeypatch)
