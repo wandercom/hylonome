@@ -1,14 +1,19 @@
 """The contract a site builder and an independent tester each need, from one language version.
 
-Three artifacts, all derived by the same renderer and resolver the library uses:
+Four artifacts, the first three derived by the same renderer and resolver the library uses:
 - CONTRACT.md and markup/ tell the builder which markup to write and which values exist.
 - expected.json is the tester's oracle: resolved treatments and the closed set.
+- library/ holds the pinned version and what it names, so the check runs from the site alone.
 The builder must not receive expected.json; the tester must not receive the build.
 """
 import json
+import rfc8785
+from ..assets import asset_path
 from ..language.resolver import resolve
 from ..language.tokens import Tokens
+from ..language.versions import digest, version_document
 from ..render.html import SampleRenderer
+from ..storage import inside
 from ..verify.membership import ClosedSet
 from ..vocabulary import slot_map
 from .adapters import custom_property, tailwind_variables
@@ -16,6 +21,7 @@ from .adapters import custom_property, tailwind_variables
 FOLDER = 'kinbase-design'
 GUIDE = FOLDER + '/CONTRACT.md'
 ORACLE = FOLDER + '/expected.json'
+LIBRARY = FOLDER + '/library'
 
 
 def treatments(document, vocabulary):
@@ -94,13 +100,27 @@ def contract_text(document, vocabulary, reference, adapter, target_dir, export_n
     for name in sorted(tokens.nodes):
         lines.append(f'| `{variables[name]}` | `{tokens.evaluate(name)[1]}` | `{name}` |')
     lines.extend(['', '## The check', '',
-                  'Run against the built page. It renders the page in Chromium at 320, 768 and 1280 CSS px and fails on any',
+                  'Run from the site\'s root against the built page. It reads the language from',
+                  f'`{target_dir}/{LIBRARY}/`; do not change those files.',
+                  'It renders the page in Chromium at 320, 768 and 1280 CSS px and fails on any',
                   'broken construct contract, any computed style that differs from the language\'s resolved treatment, any',
                   'value outside the language, and any contrast, clipping, reflow, target-size or focus failure.', '',
                   '```sh', command, '```', '',
                   'A justified exception belongs in the site\'s `kinbase-design.inventory.json` as',
                   '`{"scope": ..., "rule": ..., "reason": ...}`. It is reported, never hidden.', ''])
     return '\n'.join(lines)
+
+
+def library_files(library, language_id, document):
+    """A library with this version alone, in the layout `verify --library` reads. Nothing is minted."""
+    language, vocabulary = f'languages/{language_id}', f'vocabulary/{document["vocabulary"]}'
+    pack = {f'{LIBRARY}/{language}/versions/{digest(document)}.json': rfc8785.dumps(version_document(document))}
+    for name in ('vocabulary.json', 'samples.json'):
+        pack[f'{LIBRARY}/{vocabulary}/{name}'] = inside(library, vocabulary, name).read_bytes()
+    for asset in document.get('assets', {}).values():
+        for detail in asset['variants'].values():
+            pack[f'{LIBRARY}/{language}/assets/{detail["file"]}'] = asset_path(library, language_id, detail).read_bytes()
+    return pack
 
 
 def files(document, vocabulary, samples, reference, adapter, target_dir, export_names, command):
