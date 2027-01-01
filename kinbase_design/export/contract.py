@@ -14,6 +14,7 @@ from ..vocabulary import slot_map
 from .adapters import custom_property, tailwind_variables
 
 FOLDER = 'kinbase-design'
+GUIDE = FOLDER + '/CONTRACT.md'
 ORACLE = FOLDER + '/expected.json'
 
 
@@ -104,7 +105,7 @@ def contract_text(document, vocabulary, reference, adapter, target_dir, export_n
 
 def files(document, vocabulary, samples, reference, adapter, target_dir, export_names, command):
     """The committed contract pack, keyed by path under the target directory."""
-    pack = {FOLDER + '/CONTRACT.md': contract_text(document, vocabulary, reference, adapter, target_dir, export_names, command).encode(),
+    pack = {GUIDE: contract_text(document, vocabulary, reference, adapter, target_dir, export_names, command).encode(),
             ORACLE: (json.dumps(expected(document, vocabulary, reference), ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()}
     for name, html in markup(document, vocabulary, samples).items():
         pack[f'{FOLDER}/markup/{name}.html'] = html.encode()
