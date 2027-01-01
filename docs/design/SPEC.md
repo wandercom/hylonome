@@ -718,6 +718,9 @@ interface spends (U). [ATTENTION.md](ATTENTION.md) holds the design and its evid
   contract: place, mark, copies, stale copies, and the control beside the statement. Two asks for one
   `decision` are rejected, and an appearance that leaves out what was seen is unknown, not passed.
 - **Cost.** The checker counts reading, reading for nothing, switches, searches and hiccups.
+- **Figures before controls (U).** On a line of figures a control is never heavier than the figure it
+  changes, and several figures of one kind fold into one quiet button that opens the detail. This is a
+  rule in words: no check measures it yet.
 
 Boundaries:
 - The checker reads a feed and not a product's screens. Adopting it means that the product records
