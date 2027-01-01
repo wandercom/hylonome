@@ -1,8 +1,8 @@
 """Exact scope/property controls over the canonical current-language revision API."""
 from copy import deepcopy
 import hashlib
-import json
 from ..findings import pointer
+from ..ingest.provenance import values
 from ..language.revisions import revise, restore, history
 from ..language.resolver import parse_scope
 from ..language.tokens import normalize
@@ -27,6 +27,17 @@ def scopes(document,vocabulary):
         result.extend((construct+'.'+slot['id'],label+' · '+slot['id'].replace('-',' ')) for slot in spec['slots'])
         result.extend((construct+'~'+part,label+' · '+part.replace('-',' ')+' group') for part in spec.get('parts',{}))
     return result
+
+
+def _reference_count(document,ref):
+    """Only layout properties can embed an alias in a longer string."""
+    count=0
+    for path,value in values(document):
+        if value==ref:count+=1
+        elif (isinstance(value,str) and path.startswith(('/roles/','/components/','/overrides/'))
+              and path.endswith(('/width','/max-width','/grid-template-columns'))):
+            count+=value.count(ref)
+    return count
 
 
 def property_changes(document,vocabulary,scope,prop,value):
@@ -55,8 +66,7 @@ def property_changes(document,vocabulary,scope,prop,value):
     while group in candidate['style'] and '$value' in candidate['style'][group]:group+='-derived'
     tokens=candidate['style'].setdefault(group,{})
     ref='{'+group+'.'+name+'}'
-    serialized=json.dumps(document)
-    while name in tokens and not (target.get(prop)==ref and serialized.count(json.dumps(ref))==1):
+    while name in tokens and not (target.get(prop)==ref and _reference_count(document,ref)==1):
         name+='-derived';ref='{'+group+'.'+name+'}'
     tokens[name]={'$type':kind,'$value':value};target[prop]=ref
     return {pointer(root):candidate[root] for root in ('style','roles','components') if candidate[root]!=document[root]}
