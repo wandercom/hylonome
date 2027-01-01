@@ -10,7 +10,8 @@ from ..builder import builder_identity, builder_label
 from ..config import APPLY_GIT_TIMEOUT_SECONDS, FACTORY_TIMEOUT_SECONDS
 from ..language.versions import digest
 from ..storage import identifier, inside, load_language, write_json
-from .handoff import git, read_handoff, target_directory, target_repository
+from . import contract
+from .handoff import git, read_handoff, target_directory, target_repository, verify_command
 
 
 CONSTRAINTS = [
@@ -33,6 +34,15 @@ ACCEPTANCE = [
 ]
 
 
+def rules(request):
+    """A request may ask for new content, so the two rules that preserve content stop at its edge."""
+    constraints,acceptance = list(CONSTRAINTS),list(ACCEPTANCE)
+    if request:
+        constraints[3] = 'Outside what the request asks for, do not change'+constraints[3].removeprefix('Do not change')
+        acceptance[3] = acceptance[3].removesuffix('.')+', outside what the request asks for.'
+    return constraints,acceptance
+
+
 def committed_file(repo, commit, path):
     """Read exact blob bytes; Apply's text Git helper strips output whitespace."""
     try:
@@ -42,6 +52,34 @@ def committed_file(repo, commit, path):
         raise ValueError('Export verification timed out') from None
     if result.returncode:raise ValueError('Export file absent at the hand-off commit: '+path)
     return result.stdout
+
+
+def checked_contract(record, bundle, repo, commit, target):
+    """Compare the contract with its bundle copies and the commit, as the export files are."""
+    names,copies = record.get('contract_files',[]),bundle/'contract'
+    if names==[]:
+        # Hand-offs from before the contract have neither the list nor the folder.
+        if copies.exists() or copies.is_symlink():raise ValueError('Hand-off contract manifest is missing')
+        return []
+    if not isinstance(names,list) or any(not isinstance(n,str) or not n.startswith(contract.FOLDER+'/') for n in names):
+        raise ValueError('Hand-off contract manifest is invalid')
+    if len(set(names))!=len(names) or not {contract.GUIDE,contract.ORACLE}<=set(names):
+        raise ValueError('Hand-off contract manifest is incomplete')
+    for name in names:
+        try:target_directory(name)
+        except ValueError:raise ValueError('Hand-off contract manifest names a file outside its folder') from None
+    copies = inside(bundle,'contract')
+    if set(names)!={contract.FOLDER+'/'+p.relative_to(copies).as_posix() for p in copies.rglob('*') if p.is_file()}:
+        raise ValueError('Hand-off contract copies are partial or changed')
+    files = []
+    for name in sorted(names):
+        data = inside(copies,name.removeprefix(contract.FOLDER+'/')).read_bytes()
+        path = target+'/'+name
+        if committed_file(repo,commit,path)!=data:
+            raise ValueError('Contract differs from the hand-off copy: '+path)
+        files.append({'path':path,'sha256':hashlib.sha256(data).hexdigest(),
+                      'role':'tester-only' if name==contract.ORACLE else 'contract'})
+    return files
 
 
 def checked_handoff(library, workspace, handoff_id):
@@ -83,6 +121,7 @@ def checked_handoff(library, workspace, handoff_id):
             raise ValueError('Export differs from the hand-off copy: '+path)
         files.append({'path':path,'sha256':hashlib.sha256(data).hexdigest()})
         export_bytes[name] = data
+    contract_files = checked_contract(record,bundle,repo,commit,target)
     # Reuse the bytes already checked against Git. Attribution findings are
     # reported separately; absent historical identity is not an execution gate.
     record = dict(record)
@@ -100,7 +139,7 @@ def checked_handoff(library, workspace, handoff_id):
     conflicting = any(value != known[0] for value in known) or (record.get('builder') is not None and builder is None)
     record['builder_status'] = 'conflicting' if conflicting else 'unknown' if None in evidence else 'consistent'
     record['builder'] = builder if record['builder_status'] == 'consistent' else None
-    return record,bundle,repo,document,files
+    return record,bundle,repo,document,files,contract_files
 
 
 def code(value):
@@ -108,21 +147,36 @@ def code(value):
     return '`'+json.dumps(str(value),ensure_ascii=True).replace('`','\\u0060')+'`'
 
 
-def directive(record, document, files, run_id):
+def directive(record, document, files, contract_files, run_id):
     review = record['findings']
+    request = record.get('request') or None
+    constraints,acceptance = rules(request)
+    guide = oracle = command = None
+    if contract_files:
+        guide,oracle = (record['target_dir']+'/'+name for name in (contract.GUIDE,contract.ORACLE))
+        command = verify_command(record)
     metadata = {'schema':'kinbase-design-directive/1','handoff':record['id'],
                 'language':record['language'],'adapter':record['adapter'],'vocabulary':document['vocabulary'],
                 'builder':record['builder'],'builder_status':record['builder_status'],
                 'target_dir':record['target_dir'],'branch':record['local_branch']['branch'],
                 'commit':record['local_branch']['commit'],'hooks':record['target_dir']+'/hooks.json',
                 'files':files,'findings':{'accepted':review['accepted'],'count':len(review['findings'])},
-                'constraints':CONSTRAINTS,'acceptance':ACCEPTANCE}
+                'contract':guide,'oracle':oracle,'contract_files':contract_files,'request':request,
+                'verify_pages':record.get('verify_pages') or [],'acceptance_command':command,
+                'constraints':constraints,'acceptance':acceptance}
     payload = json.dumps(metadata,ensure_ascii=True,sort_keys=True,indent=2).replace('`','\\u0060')
     lines = ['<!-- kinbase-design-directive/1 -->',
              '# Apply '+code(record['language'])+' to this repository at '+code(record['target_dir']),
-             '', builder_label(record['builder']), 'Design attribution: '+record['builder_status'], '', 'Factory run: '+code(run_id), '', '```json kinbase-design-directive',payload,'```','',
-             '## Instructions','']
-    lines.extend(str(i)+'. '+rule for i,rule in enumerate(CONSTRAINTS,1))
+             '', builder_label(record['builder']), 'Design attribution: '+record['builder_status'], '', 'Factory run: '+code(run_id), '', '```json kinbase-design-directive',payload,'```','']
+    if request:
+        lines.extend(['## Requested capability','',*['> '+line for line in request.splitlines()],''])
+    lines.extend(['## Instructions',''])
+    lines.extend(str(i)+'. '+rule for i,rule in enumerate(constraints,1))
+    if contract_files:
+        lines.extend(['','## Design contract','',
+                      '- '+code(guide)+': the markup rules, the constructs and the values that exist. Build from it and from the markup beside it.',
+                      '- '+code(oracle)+': the expected values. Tester only. Withhold it from the Coder.','',
+                      'These files are already committed. Do not alter them.'])
     lines.extend(['','## Hand-off findings',''])
     for finding in review['findings']:
         file = str(finding.get('file',''))
@@ -132,7 +186,14 @@ def directive(record, document, files, run_id):
         lines.append('- '+code(finding['rule'])+' at '+code(file+'#'+finding.get('pointer','')))
     if not review['findings']:lines.append('No hand-off findings.')
     lines.extend(['','## Acceptance',''])
-    lines.extend('- '+rule for rule in ACCEPTANCE)
+    lines.extend('- '+rule for rule in acceptance)
+    if command:
+        # A target directory may hold backticks; a longer fence keeps the command one exact line.
+        fence = '`'*max(3,1+max(map(len,re.findall('`+',command)),default=0))
+        lines.extend(['','## Design compliance check','',
+                      'Run this from the root of the exact candidate, with the page built or served:','',fence+'sh',command,fence,'',
+                      ('' if record.get('verify_pages') else 'Replace `PAGE` with the address or built HTML file of each page under test. ')+
+                      'For this check, exit 0 is required and exit 2 is never a pass. Exit 1 lists the findings. Exit 2 means that the check could not run.'])
     return ('\n'.join(lines)+'\n').encode('utf-8')
 
 
@@ -145,14 +206,14 @@ def stderr_tail(stream):
 def submit(library, workspace, handoff_id, run_id, factory=None, runs=None, budget=None, dry_run=False):
     if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}',run_id):
         raise ValueError('RUN_ID must be 1–64 characters of [a-z0-9][a-z0-9._-]*')
-    record,bundle,repo,document,files = checked_handoff(library,workspace,handoff_id)
+    record,bundle,repo,document,files,contract_files = checked_handoff(library,workspace,handoff_id)
     entrypoint = factory if factory is not None else os.environ.get('KINBASE_DESIGN_FACTORY')
     if not dry_run:
         if not entrypoint:raise ValueError('Factory entrypoint is required (--factory or KINBASE_DESIGN_FACTORY)')
         entrypoint = Path(entrypoint).expanduser().resolve()
         if not entrypoint.is_file() or not os.access(entrypoint,os.X_OK):
             raise ValueError('Factory entrypoint must be an executable regular file')
-    data = directive(record,document,files,run_id)
+    data = directive(record,document,files,contract_files,run_id)
     path = inside(bundle,'directive.md');path.write_bytes(data)
     submission = {'schema':'kinbase-design-factory-submission/1','handoff':handoff_id,'run':run_id,
                   'builder':record['builder'],'builder_status':record['builder_status'],'directive':str(path),'directive_sha256':hashlib.sha256(data).hexdigest(),
