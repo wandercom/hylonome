@@ -478,7 +478,9 @@ the design contract, `findings.json`, a Factory `TASK.md`, and before/after imag
 page URL at the capture widths. After images are explicitly labelled **injected previews**, not the site's real
 build. Screenshots reuse the anonymous capture worker: HTTP(S), including local servers, no
 cookies or credentials, bounded requests and process cleanup. Chromium failure is an error,
-never a passing screenshot report. Omit `--page-url` for an offline bundle without screenshots.
+never a passing screenshot report. Omit `--page-url` for a bundle without screenshots. That alone
+doesn't make Apply offline: it asks the configured Kinbase about the [sign-off](#sign-off-of-a-version)
+with or without page addresses. Kinbase being out of reach never stops it.
 
 With `--branch`, Apply creates `kinbase-design/<language>-<hash8>` in the target repository,
 commits the export and the design contract under the target directory, and leaves the site's checkout and unrelated work
@@ -525,7 +527,8 @@ The command writes a deterministic `directive.md` with a `kinbase-design-directi
 language and adapter versions, vocabulary, pinned branch and commit, repository-relative hook and
 export paths with SHA-256 hashes, finding counts, constraints and acceptance criteria. It also holds
 the request verbatim, the pages to verify, the contract files with their hashes, which of them is for
-the tester only, the check command, and the [sign-off](#sign-off-of-a-version) that Apply recorded.
+the tester only, the check command, and the [sign-off](#sign-off-of-a-version) that Apply recorded,
+or `unknown` if that record doesn't fit this version.
 A hand-off from before the contract has no contract files and no check command. It is still accepted
 if its commit has no contract either. Factory is
 instructed to add the generic hooks to maintained components, load the exported stylesheets,
@@ -593,8 +596,8 @@ reports the failing step. No repository-marker or version probe substitutes for 
 itself remains responsible for trust and authority. Calls use argument arrays, bounded time/output, and no credential lookup.
 An explicit `repo-uninitialized` fsck receipt reports unavailable even when the command exits
 successfully. An initialized but `unverified` repository remains reachable; its receipt grants
-no authority. A response that is not usable JSON, or that has a number too large to hold, reports
-unavailable too. Other successful fsck responses retain the existing availability behavior.
+no authority, so nothing in it signs off a version. A response that is not usable JSON, or that has
+a number too large to hold, reports unavailable too. Other successful fsck responses retain the existing availability behavior.
 A conflict or untrusted projection supplies no fixed values. Scope matching is exact against
 the configured scope; no organization-wide authority is inferred.
 
@@ -652,7 +655,8 @@ still show as `Direction: current`, which only means that Kinbase has a current 
 The viewer shows `This version: <state>.` with one sentence, and Apply records the same answer once,
 for the version it exports, as `sign_off` in `handoff.json`. The state is the first that fits:
 
-- `unknown`: Kinbase can't be reached, or no direction key is configured.
+- `unknown`: Kinbase can't be reached, its fsck receipt doesn't say `"status": "ok"`, or no
+  direction key is configured.
 - `signed-off`: a current, trusted, authoritative direction fact in its configured scope names
   exactly this version. One such scope is enough. The sentence also names a scope with another
   version or a conflict.
@@ -661,7 +665,9 @@ for the version it exports, as `sign_off` in `handoff.json`. The state is the fi
   the last edit.
 - `not-signed`: no direction fact counts. The sentence says why.
 
-`TASK.md` and the Factory directive carry the recorded answer as a `Sign-off:` line. It is not asked
+`TASK.md` and the Factory directive carry the recorded answer as a `Sign-off:` line. `factory-task`
+first checks that the record is well-formed, is for the version in the hand-off, and has the facts
+that its state needs. If not, the directive says `unknown` and why. Kinbase is not asked
 again, so a version that is signed after Apply needs a new hand-off for the record to say so. An
 Apply branch of the same version must be renamed or removed first. The answer only
 reports. No state stops Apply or `factory-task` or changes an exit code.

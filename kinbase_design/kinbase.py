@@ -18,9 +18,10 @@ from .language.versions import digest
 
 log=logging.getLogger(__name__)
 FACT_ID=re.compile(r'[a-zA-Z0-9_.:-]+')
+VERSION=r'[a-z0-9]+(?:-[a-z0-9]+)*@[0-9a-f]{64}'
 # The whole signed text, so a sentence, another key or a repeated key never matches.
 SIGNED_DIRECTION=re.compile(r'[ \t\r\n]*'.join(
-    ['',r'\{','"kinbase-design"',':',r'\{','"direction"',':',r'"([a-z0-9]+(?:-[a-z0-9]+)*@[0-9a-f]{64})"',r'\}',r'\}','']))
+    ['',r'\{','"kinbase-design"',':',r'\{','"direction"',':','"('+VERSION+')"',r'\}',r'\}','']))
 
 
 def command(arguments,cwd=None):
@@ -143,7 +144,8 @@ def status(library=None,settings=None):
             if error:return unavailable(error)
             facts.append(fact)
             if isinstance(fact['unknowns'],list):unknowns.extend(fact['unknowns'])
-    result={'connected':True,'reason':None,'facts':facts,'unknowns':unknowns}
+    # Only this status says that the events and their certificate hold. Any other receipt still counts as reachable.
+    result={'connected':True,'verified':isinstance(receipt,dict) and receipt.get('status')=='ok','reason':None,'facts':facts,'unknowns':unknowns}
     for kind in ('standards','direction'):
         entries=[f for f in facts if f['kind']==kind]
         result[kind]=('conflict' if any(f['state']=='conflict' for f in entries) else
@@ -168,7 +170,8 @@ def signed_direction(fact):
 def sign_off(library,reference,snapshot=None):
     """Report whether exactly this version was signed off. It decides nothing and stops nothing."""
     snapshot=status(library) if snapshot is None else snapshot
-    directions=sorted((f for f in snapshot['facts'] if f['kind']=='direction'),key=lambda f:(f['scope'],f['key']))
+    verified=snapshot.get('verified') is True  # Nothing counts from a repository that Kinbase doesn't vouch for.
+    directions=sorted((f for f in snapshot['facts'] if verified and f['kind']=='direction'),key=lambda f:(f['scope'],f['key']))
     facts=[];reasons=[];language_id=reference.partition('@')[0]
     for fact in directions:
         if not isinstance(fact['current'],dict):continue
@@ -182,6 +185,7 @@ def sign_off(library,reference,snapshot=None):
     exact=[f for f in facts if f['language']==reference];other=[f for f in facts if f['language']!=reference]
     conflicts=[f['scope'] for f in directions if f['state']=='conflict']
     if not snapshot['connected']:state,message='unknown','Kinbase could not be reached, so this version may or may not be signed off.'
+    elif not verified:state,message='unknown','Kinbase did not confirm that its repository is verified, so this version may or may not be signed off.'
     elif not directions:state,message='unknown','No direction key is configured for Kinbase.'
     elif exact:state,message='signed-off','Exactly this version is signed off for '+named(exact)+(
         ', and another version for '+named(other) if other else '')+(
@@ -191,6 +195,30 @@ def sign_off(library,reference,snapshot=None):
     elif reasons:state,message='not-signed','No direction fact counts as a sign-off of this version ('+'; '.join(reasons)+').'
     else:state,message='not-signed','Kinbase has no current direction fact.'
     return {'state':state,'language':reference,'facts':facts,'message':' '.join(message.split())}
+
+
+def recorded_sign_off(answer,reference):
+    """The answer that a hand-off holds, or unknown and why if it can't speak for exactly this version."""
+    if answer is None:return None
+    text=lambda value:isinstance(value,str) and value!=''
+    fact=lambda value:(isinstance(value,dict) and set(value)=={'scope','key','fact_id','language'} and
+                       text(value['scope']) and text(value['key']) and
+                       (value['fact_id'] is None or isinstance(value['fact_id'],str) and FACT_ID.fullmatch(value['fact_id'])) and
+                       isinstance(value['language'],str) and re.fullmatch(VERSION,value['language']))
+    # The message goes into a task file, so it is one line of text that can be written out.
+    if not (isinstance(answer,dict) and set(answer)=={'state','language','facts','message'} and
+            isinstance(answer['language'],str) and isinstance(answer['facts'],list) and all(map(fact,answer['facts'])) and
+            text(answer['message']) and answer['message']==' '.join(answer['message'].split()) and
+            not re.search('[\ud800-\udfff]',answer['message'])):problem='is malformed'
+    elif answer['language']!=reference:problem='is for another version'
+    else:
+        named={f['language'] for f in answer['facts']};language_id=reference.partition('@')[0]
+        states=(('signed-off',) if reference in named else ('conflict','other-version') if named else
+                ('conflict','not-signed','unknown'))
+        if answer['state'] in states and all(n.partition('@')[0]==language_id for n in named):return answer
+        problem='does not follow from its facts'
+    return {'state':'unknown','language':reference,'facts':[],
+            'message':'The recorded sign-off '+problem+', so this version may or may not be signed off.'}
 
 
 def fact_provenance(fact,member,name):

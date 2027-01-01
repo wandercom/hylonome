@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from ..builder import builder_identity, builder_label
 from ..config import APPLY_GIT_TIMEOUT_SECONDS, FACTORY_TIMEOUT_SECONDS
+from ..kinbase import recorded_sign_off
 from ..language.versions import digest
 from ..storage import identifier, inside, load_language, write_json
 from . import contract
@@ -153,6 +154,8 @@ def checked_handoff(library, workspace, handoff_id):
     conflicting = any(value != known[0] for value in known) or (record.get('builder') is not None and builder is None)
     record['builder_status'] = 'conflicting' if conflicting else 'unknown' if None in evidence else 'consistent'
     record['builder'] = builder if record['builder_status'] == 'consistent' else None
+    # Apply's own answer, and only if it speaks for the version just checked. Kinbase is not asked again.
+    record['sign_off'] = recorded_sign_off(record.get('sign_off'),record['language'])
     return record,bundle,repo,document,files,contract_files
 
 
@@ -171,7 +174,7 @@ def directive(record, document, files, contract_files, run_id):
         command = verify_command(record)
     metadata = {'schema':'kinbase-design-directive/1','handoff':record['id'],
                 'language':record['language'],'adapter':record['adapter'],'vocabulary':document['vocabulary'],
-                'builder':record['builder'],'builder_status':record['builder_status'],'sign_off':record.get('sign_off'),
+                'builder':record['builder'],'builder_status':record['builder_status'],'sign_off':record['sign_off'],
                 'target_dir':record['target_dir'],'branch':record['local_branch']['branch'],
                 'commit':record['local_branch']['commit'],'hooks':record['target_dir']+'/hooks.json',
                 'files':files,'findings':{'accepted':review['accepted'],'count':len(review['findings'])},

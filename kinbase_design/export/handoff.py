@@ -184,11 +184,11 @@ def apply(library,workspace,language_id,site,adapter,target_dir=None,page_urls=(
     pack={**contract.files(document,vocabulary,load_samples(library,document['vocabulary']),record['language'],record['adapter'],
                            target_dir,sorted(files),verify_command(record)),**pinned}
     record['contract_files']=sorted(pack)
+    record['sign_off']=sign_off(library,reference)  # It can take a while, so the version is checked after it.
     # export_files reads the working copy itself. Its own label shows an edit that was undone again meanwhile.
     label=metadata(reference,adapter_reference,builder)['$description'].encode()
     if digest(load_language(library,language_id))!=version or not files['ATTRIBUTION.txt'].startswith(label):
         raise ValueError('The language changed during Apply; run it again')
-    record['sign_off']=sign_off(library,reference)
     for name,data in files.items():
         path=inside(bundle,'export',name);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
     for name,data in pack.items():

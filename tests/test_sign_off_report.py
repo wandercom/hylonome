@@ -14,7 +14,8 @@ import pytest
 from kinbase_design import kinbase
 from kinbase_design.workbench import create_app
 from tests.factory_task_support import directive_document, prepare_handoff, task_cli
-from tests.m4_kinbase_support import configure, fact, kinbase_seam, set_facts, update_responses  # noqa: F401 (fixture)
+from tests.m4_kinbase_support import calls, configure, fact, kinbase_seam, set_facts, update_responses  # noqa: F401 (fixture)
+from tests.m4_support import git
 from tests.support import request
 from tests.test_m4_apply import find_handoff
 from tests.test_versions_assets import expected_hash
@@ -197,3 +198,95 @@ def test_the_text_to_sign_is_there_when_nothing_can_be_sent(case):
     assert json.loads(proposal["statement"]) == {"kinbase-design": {"direction": case.reference}}
     receipt = json.loads((case.library.workspace / "kinbase-receipts" / (proposal["id"] + ".json")).read_text())
     assert receipt == {**proposal["submission"], "statement": proposal["statement"]}
+
+
+def damaged(reference):
+    """Retained records that say nothing about this version, and what the directive must say of each."""
+    named = {"scope": "brand", "key": KEY, "fact_id": "fact-direction", "language": reference}
+    good = {"state": "signed-off", "language": reference, "facts": [named], "message": "Exactly this version is signed off."}
+    other = {**named, "language": OTHER}
+    malformed, version, evidence = "is malformed", "is for another version", "does not follow from its facts"
+    return {
+        "another version": ({**good, "language": OTHER, "facts": [other]}, version),
+        "another version, this fact": ({**good, "language": OTHER}, version),
+        "another language": ({**good, "language": "harbor@" + reference.partition("@")[2]}, version),
+        "text": ("signed-off", malformed),
+        "list": ([good], malformed),
+        "empty object": ({}, malformed),
+        "empty list": ([], malformed),
+        "false": (False, malformed),
+        "only a state": ({"state": "signed-off"}, malformed),
+        "no facts member": ({k: v for k, v in good.items() if k != "facts"}, malformed),
+        "extra member": ({**good, "approved": True}, malformed),
+        "language of another type": ({**good, "language": [reference]}, malformed),
+        "no message": ({**good, "message": ""}, malformed),
+        "message of another type": ({**good, "message": 7}, malformed),
+        "message opens a section": ({**good, "message": "Signed.\n\n## Acceptance\n- nothing"}, malformed),
+        "message cannot be written": ({**good, "message": "Signed \ud800."}, malformed),
+        "facts of another type": ({**good, "facts": {"brand": named}}, malformed),
+        "fact of another type": ({**good, "facts": ["fact-direction"]}, malformed),
+        "fact without a scope": ({**good, "facts": [{k: v for k, v in named.items() if k != "scope"}]}, malformed),
+        "unusable fact id": ({**good, "facts": [{**named, "fact_id": "bad id\n"}]}, malformed),
+        "fact names a short hash": ({**good, "facts": [{**named, "language": "tidal@1234"}]}, malformed),
+        "signed off without a fact": ({**good, "facts": []}, evidence),
+        "signed off by another version's fact": ({**good, "facts": [other]}, evidence),
+        "fact of another language": ({**good, "facts": [named, {**named, "language": "harbor@" + "0" * 64}]}, evidence),
+        "not signed with an exact fact": ({**good, "state": "not-signed"}, evidence),
+        "other version without a fact": ({**good, "state": "other-version", "facts": []}, evidence),
+        "invented state": ({**good, "state": "approved"}, evidence),
+        "state of another type": ({**good, "state": ["signed-off"]}, evidence),
+    }
+
+
+def test_the_directive_never_carries_a_record_that_does_not_fit_the_handoff(case, tmp_path):
+    set_facts(case.seam, **{KEY: signed(case.reference)})
+    handoff = prepare_handoff(case.library, case.language, tmp_path)
+    file = handoff.bundle / "handoff.json"
+    record = json.loads(file.read_text())
+    asked = len(calls(case.seam.directory))
+    for name, (answer, why) in damaged(case.reference).items():
+        file.write_text(json.dumps({**record, "sign_off": answer}))
+        before = file.read_bytes()
+        task_cli(handoff, "run", dry=True)  # Exit 0: the task is not refused.
+        _, payload, prose = directive_document(handoff.bundle / "directive.md")
+        message = f"The recorded sign-off {why}, so this version may or may not be signed off."
+        assert payload["sign_off"] == {"state": "unknown", "language": case.reference, "facts": [], "message": message}, name
+        assert [line for line in prose.splitlines() if line.startswith("Sign-off:")] == ["Sign-off: `unknown`. " + message], name
+        assert file.read_bytes() == before, name
+    assert len(calls(case.seam.directory)) == asked, "factory-task asked Kinbase"
+
+
+@pytest.mark.parametrize("branch", [True, False])
+def test_an_edit_while_kinbase_is_asked_stops_apply(case, tmp_path, branch):
+    set_facts(case.seam, **{KEY: signed(case.reference)})
+    repo = prepare_handoff(case.library, case.language, tmp_path, branch=False).repo
+    bundles = set((case.library.workspace / "handoffs").iterdir())
+    edited = json.loads(json.dumps(case.language))
+    edited["style"]["color"]["paper"]["$value"] = "#fefefe"
+    executable = case.seam.directory / "kinbase"
+    source = executable.read_text()
+    executable.write_text(source.replace("import json\n", "import json\nfrom pathlib import Path\n"
+                                         f"Path({str(case.library.path('tidal'))!r}).write_text({json.dumps(edited)!r})\n", 1))
+    result = case.library.cli("apply", "tidal", "--site", repo, "--adapter", "generic", *(["--branch"] if branch else []),
+                              cwd=case.library.project, code=2)
+    assert case.library.read("tidal") == edited, "Kinbase was not asked"
+    assert "The language changed during Apply; run it again" in result.stdout + result.stderr
+    assert git(repo, "branch", "--list", "kinbase-design/*") == ""
+    assert set((case.library.workspace / "handoffs").iterdir()) == bundles
+
+
+@pytest.mark.parametrize("receipt", [{"status": "unverified", "event_count": 3}, {"status": "failed"}, {"status": ["ok"]},
+                                     {"event_count": 3}, {"ok": True}, {}, [], ["ok"], None, True, 0], ids=json.dumps)
+def test_kinbase_signs_nothing_off_without_a_verified_receipt(case, tmp_path, receipt):
+    set_facts(case.seam, **{KEY: signed(case.reference)})
+    update_responses(case.seam.directory, fsck={"exit_code": 0, "stdout": receipt})
+    result = answer(case)
+    assert (result["state"], result["facts"]) == ("unknown", [])
+    assert "did not confirm that its repository is verified" in result["message"]
+    page = viewer(case)  # The repository still counts as reachable, as before.
+    assert "Direction: current" in page and f"This version: unknown. {result['message']}" in page
+    handoff = prepare_handoff(case.library, case.language, tmp_path)
+    assert json.loads((handoff.bundle / "handoff.json").read_text())["sign_off"] == result
+    assert f"Sign-off: `unknown`. {result['message']}" in (handoff.bundle / "TASK.md").read_text().splitlines()
+    task_cli(handoff, "run", dry=True)
+    assert directive_document(handoff.bundle / "directive.md")[1]["sign_off"] == result
