@@ -7,7 +7,7 @@ from ..artifacts.bundle import metadata
 from ..config import MEANING_MAX_TOKENS, MEANING_MAX_USAGE, MEANING_USAGE_TEXT
 from ..findings import pointer
 from ..ingest.quantize import hex_color
-from ..language.tokens import Tokens, ALIAS, normalize
+from ..language.tokens import Tokens, ALIAS
 from ..storage import parse_json
 
 BASE = 'base'
@@ -245,7 +245,7 @@ def read_dtcg(table, problems, artifact, data):
         record = {'location': 'json:' + pointer(*path.split('.'), '$value'), 'value': unthemed(node['$value'])}
         try:
             entry['type'], _ = tokens.evaluate(path)
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, RecursionError) as exc:
             entry['type'] = entry['type'] or (node.get('$type') if isinstance(node.get('$type'), str) else None)
             record['unsupported'] = str(exc)
         entry['contexts'][leaf if folded else BASE] = record
@@ -309,32 +309,47 @@ def context_value(entry, context):
     return entry['contexts'].get(context) or entry['contexts'].get(BASE)
 
 
+def nested_tokens(nodes):
+    """Rebuild DTCG groups from dotted corpus paths."""
+    result = {}
+    for path in sorted(nodes):
+        group = result
+        for part in path.split('.'):
+            group = group.setdefault(part, {})
+        group.update(nodes[path])
+    return result
+
+
 def tree(table, context):
-    """A DTCG tree of the tokens one context can express; dangling aliases are left out."""
+    """Transcribe the tokens that resolve in this context, keeping their original values."""
     nodes = {}
     for path, entry in table.items():
         record = context_value(entry, context)
         if not record or 'value' not in record or entry['type'] is None or not holdable(path):
             continue
-        value = record['value']
+        if path.startswith('breakpoint.') and entry['type'] != 'dimension':
+            continue  # R4 reserves this group for dimensions.
+        nodes[path] = {'$type': entry['type'], '$value': record['value']}
+
+    def resolves(tokens, path):
         try:
-            if not (isinstance(value, str) and ALIAS.fullmatch(value)):
-                normalize(entry['type'], value)
-        except ValueError:
-            continue
-        nodes[path] = {'$type': entry['type'], '$value': value}
+            tokens.evaluate(path)
+        except (ValueError, KeyError, RecursionError):
+            return False
+        return True
+
     while True:
-        dangling = [path for path, node in nodes.items() if isinstance(node['$value'], str)
-                    and (alias := ALIAS.fullmatch(node['$value'])) and alias[1] not in nodes]
-        if not dangling:
-            break
-        for path in dangling:
+        tokens = Tokens(nested_tokens(nodes))
+        valid = {path: nodes[path] for path in tokens.nodes if resolves(tokens, path)}
+        # A leaf in one artifact can hide a group of the same name in another.
+        # Reconsider its children and their dependents if the leaf cannot be used.
+        hidden = [path for path, node in tokens.nodes.items()
+                  if path not in valid and any(not key.startswith('$') for key in node)]
+        if not hidden:
+            return nested_tokens(valid)
+        # An alias may itself be waiting on another hidden group. Remove the leaves
+        # that fail even with all paths visible first.
+        tokens.nodes.update(nodes)
+        invalid = [path for path in hidden if not resolves(tokens, path)]
+        for path in invalid or hidden:
             del nodes[path]
-    result = {}
-    for path in sorted(nodes):
-        node = result
-        parts = path.split('.')
-        for part in parts[:-1]:
-            node = node.setdefault(part, {})
-        node[parts[-1]] = nodes[path]
-    return result
