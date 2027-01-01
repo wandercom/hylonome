@@ -11,7 +11,7 @@ from ..config import APPLY_GIT_TIMEOUT_SECONDS, FACTORY_TIMEOUT_SECONDS
 from ..language.versions import digest
 from ..storage import identifier, inside, load_language, write_json
 from . import contract
-from .handoff import git, read_handoff, target_directory, target_repository, verify_command
+from .handoff import git, read_handoff, sign_off_line, target_directory, target_repository, verify_command
 
 
 CONSTRAINTS = [
@@ -157,7 +157,7 @@ def directive(record, document, files, contract_files, run_id):
         command = verify_command(record)
     metadata = {'schema':'kinbase-design-directive/1','handoff':record['id'],
                 'language':record['language'],'adapter':record['adapter'],'vocabulary':document['vocabulary'],
-                'builder':record['builder'],'builder_status':record['builder_status'],
+                'builder':record['builder'],'builder_status':record['builder_status'],'sign_off':record.get('sign_off'),
                 'target_dir':record['target_dir'],'branch':record['local_branch']['branch'],
                 'commit':record['local_branch']['commit'],'hooks':record['target_dir']+'/hooks.json',
                 'files':files,'findings':{'accepted':review['accepted'],'count':len(review['findings'])},
@@ -167,7 +167,7 @@ def directive(record, document, files, contract_files, run_id):
     payload = json.dumps(metadata,ensure_ascii=True,sort_keys=True,indent=2).replace('`','\\u0060')
     lines = ['<!-- kinbase-design-directive/1 -->',
              '# Apply '+code(record['language'])+' to this repository at '+code(record['target_dir']),
-             '', builder_label(record['builder']), 'Design attribution: '+record['builder_status'], '', 'Factory run: '+code(run_id), '', '```json kinbase-design-directive',payload,'```','']
+             '', builder_label(record['builder']), 'Design attribution: '+record['builder_status'], sign_off_line(record), '', 'Factory run: '+code(run_id), '', '```json kinbase-design-directive',payload,'```','']
     if request:
         lines.extend(['## Requested capability','',*['> '+line for line in request.splitlines()],''])
     lines.extend(['## Instructions',''])

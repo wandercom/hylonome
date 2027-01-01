@@ -17,6 +17,10 @@ from .storage import inside,load_language,parse_json,write_json
 from .language.versions import digest
 
 log=logging.getLogger(__name__)
+FACT_ID=re.compile(r'[a-zA-Z0-9_.:-]+')
+# The whole signed text, so a sentence, another key or a repeated key never matches.
+SIGNED_DIRECTION=re.compile(r'[ \t\r\n]*'.join(
+    ['',r'\{','"kinbase-design"',':',r'\{','"direction"',':',r'"([a-z0-9]+(?:-[a-z0-9]+)*@[0-9a-f]{64})"',r'\}',r'\}','']))
 
 
 def command(arguments,cwd=None):
@@ -112,7 +116,7 @@ def explain(settings,repo,scope,key,kind):
         elif not authoritative:entry['application']='Suggestion — not a fixed input'
         elif kind=='direction':entry['application']='Current direction'
         elif parsed is None:entry['application']='Authoritative standard: not machine-applicable — apply manually'
-        elif not isinstance(fact_id,str) or not re.fullmatch(r'[a-zA-Z0-9_.:-]+',fact_id):
+        elif not isinstance(fact_id,str) or not FACT_ID.fullmatch(fact_id):
             entry['application']='Authoritative standard: missing usable fact id — apply manually'
         elif kind=='standards':
             entry.update(fixed=True,**parsed,application='Authoritative fixed input')
@@ -144,6 +148,47 @@ def status(library=None,settings=None):
         result[kind]=('conflict' if any(f['state']=='conflict' for f in entries) else
                       'current' if entries and all(f['state']=='current' for f in entries) else 'unknown')
     return result
+
+
+def direction_statement(reference):
+    """The exact text that a person signs to make one version the direction for a scope."""
+    return json.dumps({'kinbase-design':{'direction':reference}})
+
+
+def signed_direction(fact):
+    """The version that a direction fact signs off, or None and the reason why it doesn't count."""
+    if fact['application']!='Current direction':return None,fact['application']
+    if fact['trusted'] is not True:return None,'Kinbase does not say that the fact is trusted'
+    statement=fact['current'].get('statement')
+    match=SIGNED_DIRECTION.fullmatch(statement) if isinstance(statement,str) else None
+    return (match[1],None) if match else (None,'the statement is not in the signed form')
+
+
+def sign_off(library,reference,snapshot=None):
+    """Report whether exactly this version was signed off. It decides nothing and stops nothing."""
+    snapshot=status(library) if snapshot is None else snapshot
+    directions=sorted((f for f in snapshot['facts'] if f['kind']=='direction'),key=lambda f:(f['scope'],f['key']))
+    facts=[];reasons=[];language_id=reference.partition('@')[0]
+    for fact in directions:
+        if not isinstance(fact['current'],dict):continue
+        signed,reason=signed_direction(fact)
+        if signed and signed.partition('@')[0]==language_id:
+            fact_id=fact['current'].get('fact_id')
+            facts.append({'scope':fact['scope'],'key':fact['key'],'language':signed,
+                          'fact_id':fact_id if isinstance(fact_id,str) and FACT_ID.fullmatch(fact_id) else None})
+        else:reasons.append('scope '+fact['scope']+': '+(reason or 'the fact names another language'))
+    named=lambda entries:', '.join('scope '+f['scope']+' (fact '+(f['fact_id'] or 'without a usable id')+')' for f in entries)
+    exact=[f for f in facts if f['language']==reference];other=[f for f in facts if f['language']!=reference]
+    conflicts=[f['scope'] for f in directions if f['state']=='conflict']
+    if not snapshot['connected']:state,message='unknown','Kinbase could not be reached, so this version may or may not be signed off.'
+    elif not directions:state,message='unknown','No direction key is configured for Kinbase.'
+    elif exact:state,message='signed-off','Exactly this version is signed off for '+named(exact)+(
+        ', and another version for '+named(other) if other else '')+'.'
+    elif conflicts:state,message='conflict','Kinbase reports a conflict about the direction for scope '+', '.join(conflicts)+'.'
+    elif other:state,message='other-version','Another version of this language is signed off for '+named(other)+'.'
+    elif reasons:state,message='not-signed','No direction fact counts as a sign-off of this version ('+'; '.join(reasons)+').'
+    else:state,message='not-signed','Kinbase has no current direction fact.'
+    return {'state':state,'language':reference,'facts':facts,'message':' '.join(message.split())}
 
 
 def fact_provenance(fact,member,name):
@@ -274,6 +319,6 @@ def propose(library,workspace,language_id,scope):
     if 'ref' not in version:raise ValueError('Language has unresolved validation findings; direction proposal was not sent')
     reference=version['ref']
     result=submit(library,'Kinbase Design direction proposal (agent provenance): use '+reference+' for scope '+scope,'decision',settings)
-    receipt_id='proposal-'+uuid4().hex
-    write_json(inside(workspace,'kinbase-receipts',receipt_id+'.json'),result)
-    return {'id':receipt_id,'submission':result}
+    receipt_id='proposal-'+uuid4().hex;statement=direction_statement(reference)
+    write_json(inside(workspace,'kinbase-receipts',receipt_id+'.json'),{**result,'statement':statement})
+    return {'id':receipt_id,'statement':statement,'submission':result}

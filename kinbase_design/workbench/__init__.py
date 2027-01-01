@@ -10,7 +10,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from ..artifacts import import_bytes
 from ..assets import promote
 from ..config import roots, MAX_UPLOAD_BYTES, VIEWPORTS, DEFAULT_VIEWPORT
-from ..kinbase import status as kinbase_status
+from ..kinbase import sign_off,status as kinbase_status
 from ..language import validate
 from ..language.versions import digest
 from ..checks import check, latest_report, report_folder
@@ -185,6 +185,7 @@ def create_app(library: str | Path, workspace: str | Path):
                     receipt=read_json(inside(workspace,'kinbase-receipts',identifier(query['receipt'][0])+'.json'))
                 from .revisions import scopes, PROPERTIES
                 body = html('viewer.html', kinbase=kinbase_snapshot, receipt=receipt, direction_scopes=direction_scopes,
+                            sign_off=sign_off(library,language_id+'@'+digest(doc),kinbase_snapshot) if result['accepted'] else None,
                             edit_scopes=scopes(doc,load_vocabulary(library,doc['vocabulary'])) if result['accepted'] else [],edit_properties=PROPERTIES,current_version=digest(doc) if result['accepted'] else None,
                             constructs=load_vocabulary(library,doc['vocabulary'])['constructs'], provenance_entries=provenance_entries, latest=latest, groups=groups, stale=bool(latest and result['accepted'] and latest.get('version')!=digest(load_language(library,language_id))), title=doc['name'], language=doc, report=result, gaps=gaps,
                             pages=pages, page=page, width=width, widths=VIEWPORTS,
