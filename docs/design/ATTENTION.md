@@ -95,7 +95,8 @@ what each one becomes:
 
 Some of what a person checks is a line of figures: how many workers are busy, what has been spent, what
 is free. They look at it many times a day and change something there once in a while. The line is drawn
-for the looking.
+for the looking. The controls meant here are for what the person starts. An answer to something that
+software asks keeps its place under Needs you.
 
 1. **A control is never heavier than the figure it changes.** Its outline, its fill and its text are no
    taller and no bolder than the figures on that line. The area that takes the press can be larger than
@@ -104,11 +105,12 @@ for the looking.
    It waits behind the figure that it changes, or as a plain mark beside it.
 3. **Figures come in named groups,** and the name says what is counted: "Workers 5 of 12 busy". A number
    without its noun has to be worked out every time.
-4. **Several figures of one kind fold into one.** The total stays on the line, and one quiet button opens
-   the figure for each machine, with the controls there. Three boxes with a plus each are six things to
-   look past.
+4. **Several figures of one kind fold into one,** where adding them up means something: workers add up,
+   and how full each machine is does not. The total stays on the line, and one quiet button opens the
+   figure for each machine, with the controls there. Three boxes with a plus each are six things to look
+   past. A total that lacks a reading says so: "at least 5 busy, 1 not heard from".
 5. **What isn't known is said in words,** in gray: "No reading". A question mark in the color of an ask
-   reads as an ask. Rule 3 above holds here: that color belongs to what needs the person.
+   reads as an ask. Each kind of thing has one look, as the third rule at the top of this page says: that color belongs to what needs the person.
 6. **A dashed outline means an empty place** that something can be put in. It is never the outline of a
    button.
 
@@ -225,7 +227,7 @@ under each simulated deficiency, in light and in dark.
   guess from the wording.
 - The buttons on the rendered page are a picture. They show where an answer goes, not that it arrives.
 - Phrase checks are English and literal. They catch the common wording, not every rewording.
-- Nothing checks the rules for figures yet. `check` measures the distance between controls, not how heavy one
-  is beside a number, so a person has to look.
+- Nothing checks the rules for figures yet. `attention check` reads a feed and measures nothing on a screen,
+  and no check of a rendered page weighs a control against the number beside it. A person has to look.
 - Color difference is computed with a simulation of full deficiency. No person with a color vision
   deficiency has tried the marks, and nobody has been timed using this design.
