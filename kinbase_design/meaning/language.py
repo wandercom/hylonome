@@ -6,7 +6,7 @@ map and save operation. A mapping only decides which source token a role treatme
 from copy import deepcopy
 import json
 from ..artifacts import import_bytes
-from ..findings import Finding, pointer, report, location
+from ..findings import Finding, array_index, pointer, report, location
 from ..ingest import draft as ingest_draft, summary
 from ..ingest.documents import read_document, write_document
 from ..ingest.provenance import complete, record_at, source
@@ -21,6 +21,7 @@ from .sources import BASE, context_value, tree
 
 TEXT_PROPERTIES = ('color', 'surface', 'font-size', 'font-family')
 CONTROL_PROPERTIES = ('background-color', 'border-color')
+STAND_IN = 'stand-in'
 
 
 def provenance_record(item):
@@ -38,7 +39,7 @@ def assign(document, path, value):
     keys = [part.replace('~1', '/').replace('~0', '~') for part in path.split('/')[1:]]
     owner = document
     for key in keys[:-1]:
-        owner = owner.setdefault(key, {})
+        owner = owner[array_index(owner, key)] if isinstance(owner, list) else owner.setdefault(key, {})
     owner[keys[-1]] = value
 
 
@@ -136,6 +137,51 @@ def placements(mappings, tokens, vocabulary):
     return placed, sorted(set(missing), key=vocabulary['emphasis'].index), ties
 
 
+def literal(tokens, value):
+    """A token value with every alias in it followed to the value it names."""
+    if isinstance(value, dict):
+        return {key: literal(tokens, child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [literal(tokens, child) for child in value]
+    alias = ALIAS.fullmatch(value) if isinstance(value, str) else None
+    return literal(tokens, tokens.nodes[alias[1]]['$value']) if alias else value
+
+
+def stand_ins(working, provenance, held, mappings, placed, vocabulary):
+    """Point each inferred use that breaks a mapping at a private copy of the same value.
+
+    Ingest reuses any token with an equal value, whatever that token is for. A use that a
+    source or a person supplied is left for the check to report.
+    """
+    tokens, copies = Tokens(working['style']), {}
+    # Collected first: the walk must not see the references it replaces.
+    broken = [use for use, _, problems in mapped_uses(working, tokens, mappings, vocabulary) if problems]
+    for use in broken:
+        path, reference = use['pointer'], use['reference']
+        record = record_at(provenance, path)
+        # A space property can only name a token under space.*, so no copy can stand in there.
+        if path in placed or (record or {}).get('kind', 'inferred') != 'inferred' or use['property'] in SPACE_PROPERTIES:
+            continue
+        try:
+            kind, _ = tokens.evaluate(reference)
+        except (KeyError, ValueError):
+            continue  # Language validation reports the unusable token.
+        if reference not in copies:
+            name = f'v{len(copies) + 1}'
+            asset = tokens.font_asset(reference)
+            working['style'].setdefault(held['stand_in'], {})[name] = {
+                '$type': kind, '$value': literal(tokens, tokens.nodes[reference]['$value']),
+                **({'$extensions': {'kinbase-design': {'asset': asset}}} if asset else {})}
+            origin = record_at(provenance, pointer('style', *reference.split('.'), '$value'))
+            provenance[pointer('style', held['stand_in'], name, '$value')] = {
+                'kind': 'inferred', 'method': 'Private copy of ' + reference, 'inputs': [deepcopy(origin)] if origin else []}
+            copies[reference] = name
+        held['baseline'].setdefault(path, {'value': '{' + reference + '}', 'provenance': deepcopy(record)})
+        assign(working, path, '{' + held['stand_in'] + '.' + copies[reference] + '}')
+        provenance[path] = {'kind': 'inferred', 'method': 'Private copy of ' + reference + ', which is mapped to another use', 'inputs': []}
+    return copies
+
+
 def apply(library, workspace, corpus, draft_id):
     """Re-place role treatments from the corpus's current effective mappings."""
     root = draft_folder(workspace, draft_id)
@@ -146,8 +192,20 @@ def apply(library, workspace, corpus, draft_id):
     working = load_draft(workspace, draft_id)
     vocabulary = load_vocabulary(library, working['vocabulary'])
     provenance = read_document(inside(root, 'provenance.json'))
+    recorded = deepcopy(held)
+    if 'stand_in' in held:
+        working['style'].pop(held['stand_in'], None)
+    else:
+        taken = {*working['style'], *(path.partition('.')[0] for path in load(workspace, corpus)['tokens'])}
+        held['stand_in'], number = STAND_IN, 2
+        while held['stand_in'] in taken:
+            held['stand_in'], number = f'{STAND_IN}-{number}', number + 1
     # Start from the ingest treatment so a withdrawn mapping leaves nothing behind.
-    for path, before in held['baseline'].items():
+    for path, before in list(held['baseline'].items()):
+        record = provenance.get(path, {})
+        if record.get('kind') in {'source', 'chosen'} and 'mapping' not in record and record != before['provenance']:
+            del held['baseline'][path]  # Supplied or chosen since the last apply; it is the treatment now.
+            continue
         if before['value'] is None:
             location(working, path.rsplit('/', 1)[0])[1].pop(path.rsplit('/', 1)[1], None)
         else:
@@ -158,7 +216,6 @@ def apply(library, workspace, corpus, draft_id):
             provenance[path] = deepcopy(before['provenance'])
     mappings = effective(workspace, vocabulary, corpus)
     placed, missing, ties = placements(mappings, Tokens(working['style']), vocabulary)
-    baseline_size = len(held['baseline'])
     applied = []
     for path, item in placed.items():
         if (record_at(provenance, path) or {}).get('kind') == 'source':
@@ -168,6 +225,7 @@ def apply(library, workspace, corpus, draft_id):
         assign(working, path, '{' + item['subject'] + '}')
         provenance[path] = provenance_record(item)
         applied.append({'pointer': path, 'subject': item['subject'], 'standing': item['status']})
+    copies = stand_ins(working, provenance, held, mappings, placed, vocabulary)
     with stage(library, workspace, draft_id, working) as staged:
         result = validate(staged, draft_id)
         if not result['accepted']:
@@ -175,7 +233,7 @@ def apply(library, workspace, corpus, draft_id):
                 f['rule'] + ' ' + f['pointer'] + ' ' + f['message'] for f in result['findings'] if f['type'] in {'violation', 'missing'}))
     # Persist newly covered treatments before either file can lose its original value.
     # Keep the previous placement notes until both writes have succeeded.
-    if len(held['baseline']) > baseline_size:
+    if held != recorded:
         write_document(inside(root, 'state.json'), state)
     write_draft(workspace, draft_id, working)
     write_document(inside(root, 'provenance.json'), complete(working, provenance, []))
@@ -205,6 +263,8 @@ def apply(library, workspace, corpus, draft_id):
     if others:
         notes.append({'rule': 'meaning-context', 'message': 'A language holds one context; not expressed here: ' + ', '.join(others)})
     state['notes'] = notes
+    if not copies:
+        del held['stand_in']  # No group of ours is left in the draft, so its name is free again.
     write_document(inside(root, 'state.json'), state)
     return {**summary(library, workspace, draft_id),
             'meaning': {'corpus': corpus, 'context': held['context'], 'placed': applied, 'unplaced': unplaced, 'counts': counts}}
@@ -249,6 +309,32 @@ def compatible(meaning, use):
     return use == wanted or {wanted, use} == {'surface', 'background-color'}
 
 
+def mapped_uses(document, tokens, mappings, vocabulary):
+    """Each use of a mapped token, directly or through an alias, with what it breaks in that mapping.
+
+    The one rule for a broken mapping: check reports it, and apply avoids it.
+    """
+    families = [subject for subject, item in mappings.items()
+                if item['meaning'] and item['meaning']['property'] == 'font-family' and subject in tokens.nodes]
+    for use in uses(document):
+        for subject in chain(tokens, use['reference']):
+            item = mappings.get(subject)
+            if not item or not item['meaning']:
+                continue
+            meaning, problems = item['meaning'], []
+            if not compatible(meaning, use['property']):
+                problems.append(f'is mapped as {meaning["property"]} and is used as {use["property"]}')
+            for member in ('emphasis', 'role'):
+                # A base-emphasis token may stand in where an emphasis has no token of its own.
+                stands_in = member == 'emphasis' and meaning.get(member) == vocabulary['emphasis'][0]
+                # A language's only font family serves every role.
+                only_family = member == 'role' and use['property'] == 'font-family' and families == [subject]
+                if (member in use and member in meaning and meaning[member] != use[member] and use['property'] != 'surface'
+                        and not stands_in and not only_family):
+                    problems.append(f'is mapped to {member} {meaning[member]} and is used for {member} {use[member]}')
+            yield use, item, problems
+
+
 def check(library, workspace, language_id, corpus):
     """The meaning gate: a certified contract that is broken is a violation; anything
     of lower standing is advisory coverage, labelled with that standing."""
@@ -258,27 +344,16 @@ def check(library, workspace, language_id, corpus):
     tokens = Tokens(document.get('style', {}))
     file = f'languages/{language_id}/working.json'
     findings, standing = [], {}
-    for use in uses(document):
-        for subject in chain(tokens, use['reference']):
-            item = mappings.get(subject)
-            if not item or not item['meaning']:
-                continue
-            standing[subject] = item['status']
-            meaning, problems = item['meaning'], []
-            if not compatible(meaning, use['property']):
-                problems.append(f'is mapped as {meaning["property"]} and is used as {use["property"]}')
-            for member in ('emphasis', 'role'):
-                # A base-emphasis token may stand in where an emphasis has no token of its own.
-                stands_in = member == 'emphasis' and meaning.get(member) == vocabulary['emphasis'][0]
-                if member in use and member in meaning and meaning[member] != use[member] and use['property'] != 'surface' and not stands_in:
-                    problems.append(f'is mapped to {member} {meaning[member]} and is used for {member} {use[member]}')
-            by = (f'certified by {item["authority"]} for scope {item["scope"]}' if item['status'] == 'certified' else
-                  'a local choice, not certified' if item['status'] == 'chosen' else 'a heuristic candidate, not certified')
-            for problem in problems:
-                findings.append(Finding('violation' if item['status'] == 'certified' else 'coverage', 'meaning-contract', file,
-                                        use['pointer'], '{' + use['reference'] + '}',
-                                        'a use that honours the mapping of ' + subject,
-                                        f'{subject} {problem}; the mapping is {by}').to_dict())
+    for use, item, problems in mapped_uses(document, tokens, mappings, vocabulary):
+        subject = item['subject']
+        standing[subject] = item['status']
+        by = (f'certified by {item["authority"]} for scope {item["scope"]}' if item['status'] == 'certified' else
+              'a local choice, not certified' if item['status'] == 'chosen' else 'a heuristic candidate, not certified')
+        for problem in problems:
+            findings.append(Finding('violation' if item['status'] == 'certified' else 'coverage', 'meaning-contract', file,
+                                    use['pointer'], '{' + use['reference'] + '}',
+                                    'a use that honours the mapping of ' + subject,
+                                    f'{subject} {problem}; the mapping is {by}').to_dict())
     uncertified = sorted(subject for subject, status in standing.items() if status != 'certified')
     if uncertified:
         findings.append(Finding('coverage', 'meaning-uncertified', file, '/roles', len(uncertified), 'certified mappings',
