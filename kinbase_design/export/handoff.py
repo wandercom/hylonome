@@ -10,7 +10,7 @@ from ..config import APPLY_GIT_TIMEOUT_SECONDS,APPLY_DEFAULT_TARGET_DIR,KINBASE_
 from ..inventory import INVENTORY_FILE,inventory_check
 from ..language.versions import digest
 from ..storage import inside,load_language,read_json,write_json,identifier
-from . import export,export_files
+from . import export_files
 from . import contract
 from .adapters import ADAPTERS,metadata
 from .screenshots import screenshots
@@ -52,8 +52,12 @@ def write_generated_json(path,value,reference,adapter,builder=None):
 
 def verify_command(record):
     pages=record.get('verify_pages') or ['PAGE']
-    return ('kinbase-design verify '+record['language']+''.join(' --page '+shlex.quote(page) for page in pages)
-            +' --inventory '+INVENTORY_FILE)
+    command=('kinbase-design verify '+record['language']+''.join(' --page '+shlex.quote(page) for page in pages)
+             +' --inventory '+INVENTORY_FILE)
+    # A hand-off from before the pinned library can only be checked beside the design library itself.
+    if any(name.startswith(contract.LIBRARY+'/') for name in record.get('contract_files') or []):
+        command+=' --library '+shlex.quote(record['target_dir']+'/'+contract.LIBRARY)
+    return command
 
 
 def factory_sections(record):
@@ -67,7 +71,8 @@ def factory_sections(record):
                   f'The page must render `{record["language"]}`. The contract is committed with the export:','',
                   f'- `{folder}/CONTRACT.md`: the markup rules, the constructs and the values that exist.',
                   f'- `{folder}/markup/`: the exact markup of each construct.',
-                  f'- `{oracle}`: resolved treatments and the closed set, for the Tester only.','',
+                  f'- `{oracle}`: resolved treatments and the closed set, for the Tester only.',
+                  f'- `{folder}/library/`: the pinned version and its vocabulary. The acceptance check reads them; do not change them.','',
                   ('Start the run from local branch `'+record['branch']+'`, which holds these files.' if record.get('with_branch') else
                    'These files are in this bundle under `contract/`. Create the hand-off with `--branch` to commit them where the roles can read them.'),'',
                   '## Architecture guidance (Coder)','',
@@ -127,6 +132,8 @@ def local_branch(record,bundle):
     if existing:raise ValueError('Local branch already exists: '+branch)
     git(site,'worktree','add','-b',branch,str(worktree),'HEAD')
     try:
+        # An earlier hand-off that the site merged may have left contract files that this version doesn't have.
+        git(worktree,'--literal-pathspecs','rm','-r','-q','--ignore-unmatch','--',record['target_dir']+'/'+contract.FOLDER)
         target=inside(worktree,record['target_dir'])
         for name in record['export_files']:
             output=inside(target,name);output.parent.mkdir(parents=True,exist_ok=True)
@@ -153,23 +160,30 @@ def apply(library,workspace,language_id,site,adapter,target_dir=None,page_urls=(
         raise ValueError('A page to verify is an address or a file path without spaces')
     site=target_repository(site);target_dir=target_directory(target_dir)
     inside(site,target_dir)
-    findings=review(library,language_id,site)
     document=load_language(library,language_id);version=digest(document)
-    builder=current_builder()
+    findings=review(library,language_id,site)
+    builder=current_builder();reference=language_id+'@'+version;adapter_reference=adapter+'@'+ADAPTERS[adapter].version
     files=export_files(library,language_id,adapter,builder)
     handoff_id=identifier(language_id+'-'+version[:8]+'-'+uuid4().hex[:8])
     bundle=inside(workspace,'handoffs',handoff_id)
     capture,images=screenshots(workspace,page_urls,files,adapter) if page_urls else ({'pairs':[],'problems':[]},{})
-    exported=export(library,language_id,adapter,inside(bundle,'export'),builder)
-    record={'id':handoff_id,'builder':exported['builder'],'language':exported['language'],'adapter':exported['adapter'],'site':str(site),
+    record={'id':handoff_id,'builder':builder,'language':reference,'adapter':adapter_reference,'site':str(site),
             'target_dir':target_dir,'branch':'kinbase-design/'+language_id+'-'+version[:8],
             'export_files':sorted(files),'findings':findings,'screenshots':capture,
             'created':datetime.now(timezone.utc).isoformat(),'local_branch':None,
             'request':request.strip() if request else None,'verify_pages':list(verify_pages),'with_branch':bool(branch)}
     vocabulary=load_vocabulary(library,document['vocabulary'])
-    pack=contract.files(document,vocabulary,load_samples(library,document['vocabulary']),record['language'],record['adapter'],
-                        target_dir,sorted(files),verify_command(record))
+    pinned=contract.library_files(library,language_id,document)
+    record['contract_files']=sorted(pinned)  # The check command names the library that the hand-off holds.
+    pack={**contract.files(document,vocabulary,load_samples(library,document['vocabulary']),record['language'],record['adapter'],
+                           target_dir,sorted(files),verify_command(record)),**pinned}
     record['contract_files']=sorted(pack)
+    # export_files reads the working copy itself. Its own label shows an edit that was undone again meanwhile.
+    label=metadata(reference,adapter_reference,builder)['$description'].encode()
+    if digest(load_language(library,language_id))!=version or not files['ATTRIBUTION.txt'].startswith(label):
+        raise ValueError('The language changed during Apply; run it again')
+    for name,data in files.items():
+        path=inside(bundle,'export',name);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
     for name,data in pack.items():
         path=inside(bundle,'contract',name.removeprefix(contract.FOLDER+'/'));path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
     for name,data in images.items():
