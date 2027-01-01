@@ -19,7 +19,7 @@ def executable_seam(directory, explanations, *, initialized=True):
         executable.chmod(0o755)
     responses = {"explain": explanations, "submit": {}, "questions": {},
                  "fsck": {"exit_code": 0 if initialized else 1,
-                          "stdout": {"ok": initialized, "message": "ok" if initialized else "Repository not initialized"}}}
+                          "stdout": {"status": "ok"} if initialized else {"ok": False, "message": "Repository not initialized"}}}
     (directory / "responses.json").write_text(json.dumps(responses))
     return directory
 

@@ -17,6 +17,11 @@ from .storage import inside,load_language,parse_json,write_json
 from .language.versions import digest
 
 log=logging.getLogger(__name__)
+FACT_ID=re.compile(r'[a-zA-Z0-9_.:-]+')
+VERSION=r'[a-z0-9]+(?:-[a-z0-9]+)*@[0-9a-f]{64}'
+# The whole signed text, so a sentence, another key or a repeated key never matches.
+SIGNED_DIRECTION=re.compile(r'[ \t\r\n]*'.join(
+    ['',r'\{','"kinbase-design"',':',r'\{','"direction"',':','"('+VERSION+')"',r'\}',r'\}','']))
 
 
 def command(arguments,cwd=None):
@@ -41,7 +46,7 @@ def command(arguments,cwd=None):
         stdout=out.read().decode('utf-8',errors='replace');stderr=err.read().decode('utf-8',errors='replace')
     log.info('kinbase_command executable=%s status=%s',Path(arguments[0]).name,process.returncode)
     try:receipt=parse_json(stdout)
-    except ValueError:receipt=stdout
+    except (ValueError,RecursionError):receipt=stdout
     return {'ok':process.returncode==0,'receipt':receipt,'stdout':stdout,'stderr':stderr,
             'error':(stderr or stdout or 'Kinbase command failed') if process.returncode else None}
 
@@ -95,7 +100,7 @@ def explain(settings,repo,scope,key,kind):
     result=command([settings.binary,'explain',key,'--repo',str(repo),'--decision',settings.decision,'--json'],cwd=repo)
     if not result['ok']:return None,result['error']
     receipt=result['receipt']
-    if not isinstance(receipt,dict) or receipt.get('state') not in {'current','conflict','unknown'}:
+    if not isinstance(receipt,dict) or receipt.get('state') not in ('current','conflict','unknown'):
         return None,'Kinbase explain returned an invalid response'
     current=receipt.get('current')
     entry={'kind':kind,'scope':scope,'key':key,'state':receipt['state'],'current':current,
@@ -106,13 +111,14 @@ def explain(settings,repo,scope,key,kind):
         authoritative=current.get('standing')=='authoritative'
         in_scope=current.get('scope')==scope
         fact_id=current.get('fact_id')
-        parsed=machine_statement(current.get('statement'))
+        try:parsed=machine_statement(current.get('statement'))
+        except RecursionError:parsed=None  # Nested too deep to read, so it is text like any other.
         if receipt.get('trusted') is False:entry['application']='Untrusted projection — no value applied'
         elif not in_scope:entry['application']='Outside configured scope — no value applied'
         elif not authoritative:entry['application']='Suggestion — not a fixed input'
         elif kind=='direction':entry['application']='Current direction'
         elif parsed is None:entry['application']='Authoritative standard: not machine-applicable — apply manually'
-        elif not isinstance(fact_id,str) or not re.fullmatch(r'[a-zA-Z0-9_.:-]+',fact_id):
+        elif not isinstance(fact_id,str) or not FACT_ID.fullmatch(fact_id):
             entry['application']='Authoritative standard: missing usable fact id — apply manually'
         elif kind=='standards':
             entry.update(fixed=True,**parsed,application='Authoritative fixed input')
@@ -138,12 +144,126 @@ def status(library=None,settings=None):
             if error:return unavailable(error)
             facts.append(fact)
             if isinstance(fact['unknowns'],list):unknowns.extend(fact['unknowns'])
-    result={'connected':True,'reason':None,'facts':facts,'unknowns':unknowns}
+    # Only this status says that the events and their certificate hold. Any other receipt still counts as reachable.
+    result={'connected':True,'verified':isinstance(receipt,dict) and receipt.get('status')=='ok','reason':None,'facts':facts,'unknowns':unknowns}
     for kind in ('standards','direction'):
         entries=[f for f in facts if f['kind']==kind]
         result[kind]=('conflict' if any(f['state']=='conflict' for f in entries) else
                       'current' if entries and all(f['state']=='current' for f in entries) else 'unknown')
     return result
+
+
+def direction_statement(reference):
+    """The exact text that a person signs to make one version the direction for a scope."""
+    return json.dumps({'kinbase-design':{'direction':reference}})
+
+
+# Every reason that an answer can hold. Its sentence is made from these words, never from stored ones.
+UNKNOWN={
+    'unreachable':'Kinbase could not be reached, so this version may or may not be signed off.',
+    'unverified':'Kinbase did not confirm that its repository is verified, so this version may or may not be signed off.',
+    'no-direction-key':'No direction key is configured for Kinbase.',
+    'malformed-record':'The recorded sign-off is malformed, so this version may or may not be signed off.',
+    'record-of-another-version':'The recorded sign-off is for another version, so this version may or may not be signed off.',
+    'record-without-evidence':'The recorded sign-off does not follow from its facts, so this version may or may not be signed off.'}
+NOT_COUNTED={
+    'conflict':'Kinbase reports a conflict',
+    'not-current':'Kinbase does not say that the fact is current',
+    'untrusted':'Kinbase says that the fact is not trusted',
+    'trust-not-stated':'Kinbase does not say that the fact is trusted',
+    'outside-scope':'the fact is for another scope',
+    'not-authoritative':'the fact is a suggestion',
+    'not-signed-form':'the statement is not in the signed form',
+    'another-language':'the fact names another language'}
+
+
+def signed_direction(fact):
+    """The version that a direction fact signs off, or None and the reason why it doesn't count."""
+    current=fact['current']
+    if fact['application']!='Current direction':
+        return None,('conflict' if fact['state']=='conflict' else 'not-current' if fact['state']!='current' else
+                     'untrusted' if fact['trusted'] is False else 'outside-scope' if current.get('scope')!=fact['scope'] else
+                     'not-authoritative')
+    if fact['trusted'] is not True:return None,'trust-not-stated'
+    statement=current.get('statement')
+    match=SIGNED_DIRECTION.fullmatch(statement) if isinstance(statement,str) else None
+    return (match[1],None) if match else (None,'not-signed-form')
+
+
+def scope_name(entry):
+    """A scope in a sentence. One that isn't a plain word is quoted and inert, so it can't pass for part of the sentence."""
+    name=entry['scope']
+    if re.fullmatch(r'[\w.:/-]+',name):return 'scope '+name
+    return 'scope "'+re.sub(r'[^\w .,:/-]',lambda match:'\\u%04x'%ord(match[0]),name)+'"'
+
+
+def sign_off_answer(reference,facts,reasons):
+    """The only place that gives a state or its sentence: both follow from the facts that count and why others don't."""
+    named=lambda entries:', '.join(scope_name(f)+' (fact '+(f['fact_id'] or 'without a usable id')+')' for f in entries)
+    exact=[f for f in facts if f['language']==reference];other=[f for f in facts if f['language']!=reference]
+    conflicts=', '.join(scope_name(r) for r in reasons if r['reason']=='conflict')
+    unknown=[UNKNOWN[r['reason']] for r in reasons if r['reason'] in UNKNOWN]
+    if unknown:state,message='unknown',unknown[0]
+    elif exact:state,message='signed-off','Exactly this version is signed off for '+named(exact)+(
+        ', and another version for '+named(other) if other else '')+(
+        ', and Kinbase reports a conflict for '+conflicts if conflicts else '')+'.'
+    elif conflicts:state,message='conflict','Kinbase reports a conflict about the direction for '+conflicts+'.'
+    elif other:state,message='other-version','Another version of this language is signed off for '+named(other)+'.'
+    elif reasons:state,message='not-signed','No direction fact counts as a sign-off of this version ('+'; '.join(
+        scope_name(r)+': '+NOT_COUNTED[r['reason']] for r in reasons)+').'
+    else:state,message='not-signed','Kinbase has no current direction fact.'
+    return {'state':state,'language':reference,'facts':facts,'reasons':reasons,'message':message}
+
+
+def unknown_sign_off(reference,reason):
+    return sign_off_answer(reference,[],[{'scope':None,'key':None,'reason':reason}])
+
+
+def sign_off(library,reference,snapshot=None):
+    """Report whether exactly this version was signed off. It decides nothing and stops nothing."""
+    snapshot=status(library) if snapshot is None else snapshot
+    if not snapshot['connected']:return unknown_sign_off(reference,'unreachable')
+    # Nothing counts from a repository that Kinbase doesn't vouch for.
+    if snapshot.get('verified') is not True:return unknown_sign_off(reference,'unverified')
+    directions=sorted((f for f in snapshot['facts'] if f['kind']=='direction'),key=lambda f:(f['scope'],f['key']))
+    if not directions:return unknown_sign_off(reference,'no-direction-key')
+    facts=[];reasons=[];language_id=reference.partition('@')[0]
+    for fact in directions:
+        if not isinstance(fact['current'],dict) and fact['state']!='conflict':continue
+        signed,reason=signed_direction(fact)
+        if signed and signed.partition('@')[0]==language_id:
+            fact_id=fact['current'].get('fact_id')
+            facts.append({'scope':fact['scope'],'key':fact['key'],'language':signed,
+                          'fact_id':fact_id if isinstance(fact_id,str) and FACT_ID.fullmatch(fact_id) else None})
+        else:reasons.append({'scope':fact['scope'],'key':fact['key'],'reason':reason or 'another-language'})
+    return sign_off_answer(reference,facts,reasons)
+
+
+def recorded_sign_off(answer,reference):
+    """The answer that a hand-off's facts and reasons give, or unknown and why if they can't speak for this version.
+
+    The stored sentence is never read, because it could say something else than the state.
+    """
+    if answer is None:return None
+    text=lambda value:isinstance(value,str) and value!=''
+    fact=lambda value:(isinstance(value,dict) and set(value)=={'scope','key','fact_id','language'} and
+                       text(value['scope']) and text(value['key']) and
+                       (value['fact_id'] is None or isinstance(value['fact_id'],str) and FACT_ID.fullmatch(value['fact_id'])) and
+                       isinstance(value['language'],str) and re.fullmatch(VERSION,value['language']))
+    reason=lambda value:(isinstance(value,dict) and set(value)=={'scope','key','reason'} and isinstance(value['reason'],str) and
+                         (value['reason'] in NOT_COUNTED and text(value['scope']) and text(value['key']) or
+                          value['reason'] in UNKNOWN and value['scope'] is None and value['key'] is None))
+    if not (isinstance(answer,dict) and set(answer)=={'state','language','facts','reasons','message'} and
+            isinstance(answer['language'],str) and isinstance(answer['facts'],list) and all(map(fact,answer['facts'])) and
+            isinstance(answer['reasons'],list) and all(map(reason,answer['reasons']))):
+        return unknown_sign_off(reference,'malformed-record')
+    if answer['language']!=reference:return unknown_sign_off(reference,'record-of-another-version')
+    checked=sign_off_answer(reference,answer['facts'],answer['reasons'])
+    entries=[(e['scope'],e['key']) for e in answer['facts']+answer['reasons']]
+    if (answer['state']!=checked['state'] or len(set(entries))!=len(entries) or (None,None) in entries and len(entries)>1 or
+            any(f['language'].partition('@')[0]!=reference.partition('@')[0] for f in answer['facts'])):
+        return unknown_sign_off(reference,'record-without-evidence')
+    return checked
 
 
 def fact_provenance(fact,member,name):
@@ -274,6 +394,6 @@ def propose(library,workspace,language_id,scope):
     if 'ref' not in version:raise ValueError('Language has unresolved validation findings; direction proposal was not sent')
     reference=version['ref']
     result=submit(library,'Kinbase Design direction proposal (agent provenance): use '+reference+' for scope '+scope,'decision',settings)
-    receipt_id='proposal-'+uuid4().hex
-    write_json(inside(workspace,'kinbase-receipts',receipt_id+'.json'),result)
-    return {'id':receipt_id,'submission':result}
+    receipt_id='proposal-'+uuid4().hex;statement=direction_statement(reference)
+    write_json(inside(workspace,'kinbase-receipts',receipt_id+'.json'),{**result,'statement':statement})
+    return {'id':receipt_id,'statement':statement,'submission':result}

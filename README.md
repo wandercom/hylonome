@@ -474,15 +474,18 @@ python -m kinbase_design apply harbor --site /path/to/site --adapter generic --t
 ```
 
 The command prints its private `handoffs/<id>/` bundle path. It contains exported files,
-`findings.json`, a Factory `TASK.md`, and before/after images for each requested page URL at the
-capture widths. After images are explicitly labelled **injected previews**, not the site's real
+the design contract, `findings.json`, a Factory `TASK.md`, and before/after images for each requested
+page URL at the capture widths. After images are explicitly labelled **injected previews**, not the site's real
 build. Screenshots reuse the anonymous capture worker: HTTP(S), including local servers, no
 cookies or credentials, bounded requests and process cleanup. Chromium failure is an error,
-never a passing screenshot report. Omit `--page-url` for an offline bundle without screenshots.
+never a passing screenshot report. Omit `--page-url` for a bundle without screenshots. That alone
+doesn't make Apply offline: it asks the configured Kinbase about the [sign-off](#sign-off-of-a-version)
+with or without page addresses. Kinbase being out of reach never stops it.
 
 With `--branch`, Apply creates `kinbase-design/<language>-<hash8>` in the target repository,
-commits the export under the target directory, and leaves the site's checkout and unrelated work
-alone. It uses an isolated temporary worktree and never pushes, merges, opens remote PRs, or
+commits the export and the design contract under the target directory, and leaves the site's checkout and unrelated work
+alone. Contract files of an earlier hand-off that the site already holds are replaced. If the language
+changes while Apply runs, Apply stops without a branch and says to run it again. It uses an isolated temporary worktree and never pushes, merges, opens remote PRs, or
 deploys. An existing branch with that name is reported rather than overwritten. Uncovered
 inventory findings stay in the hand-off for the implementer; a hand-off is not deployment approval.
 
@@ -516,15 +519,21 @@ Common `--library` and `--workspace` options select the existing language and ha
 characters matching `[a-z0-9][a-z0-9._-]*`; Factory itself refuses an existing run id.
 
 `factory-task` requires an Apply hand-off created with `--branch`. It refuses a changed language
-version, deleted or moved branch, and missing or changed export bytes at the recorded commit.
+version, deleted or moved branch, and missing, added or changed export or contract files. The
+hand-off commit says which files there are, so a list and copies that lost the same file are refused too.
 Refusals exit 1 with one reason on stderr and invoke nothing. Existing Apply behavior is unchanged.
 
 The command writes a deterministic `directive.md` with a `kinbase-design-directive/1` JSON block:
 language and adapter versions, vocabulary, pinned branch and commit, repository-relative hook and
-export paths with SHA-256 hashes, finding counts, constraints and acceptance criteria. Factory is
+export paths with SHA-256 hashes, finding counts, constraints and acceptance criteria. It also holds
+the request verbatim, the pages to verify, the contract files with their hashes, which of them is for
+the tester only, the check command, and the [sign-off](#sign-off-of-a-version) that Apply recorded,
+or `unknown` if that record doesn't fit this version.
+A hand-off from before the contract has no contract files and no check command. It is still accepted
+if its commit has no contract either. Factory is
 instructed to add the generic hooks to maintained components, load the exported stylesheets,
-preserve content and reading order, report unmatched components and findings, and validate the real
-site build. Export files must stay unchanged. The directive includes no Design workspace/library
+preserve content and reading order outside what the request asks for, report unmatched components and findings, and validate the real
+site build. Export and contract files must stay unchanged. The directive includes no Design workspace/library
 paths or source captures and authorizes no push, merge, remote PR or deployment.
 
 `--dry-run` needs no Factory executable, creates no worktree and invokes nothing. Otherwise Design
@@ -541,6 +550,27 @@ The worktree remains in place on success, failure or timeout for Factory and ope
 use Git's worktree tools to relocate or remove it before another `factory-task` invocation.
 This is a one-way command-line dependency: Factory receives an ordinary task file and needs no
 Design-specific code or additional orchestrator.
+
+## From mapping to sign-off
+
+The whole path for one site, in order. Each step is explained in the section it links to.
+
+1. **Map.** Import the site's sources, run `meaning discover`, and choose each mapping
+   ([Meaning layer](#meaning-layer-m5)).
+2. **Sign the mapping.** `meaning propose` returns `statement`. The person with authority signs
+   exactly that text in Kinbase. Then `meaning sync` certifies the mappings, or lists under
+   `unapplied` why a fact certified nothing.
+3. **Draft and check.** `meaning draft`, `save-draft`, `meaning check`, then `check` in the browser.
+4. **Sign off the version.** Open the language in the workbench and choose **Propose as direction**.
+   Sign exactly the text under **Submission result**. The viewer then says
+   `This version: signed-off.` ([Sign-off of a version](#sign-off-of-a-version)).
+5. **Hand off.** `apply --branch` with a request and a page to verify, then `factory-task`
+   ([Hand-off to Factory](#hand-off-to-factory)).
+6. **Check the build.** Run the check command from `TASK.md` on the built page. Exit 0 is required.
+
+Any later edit to the language makes another version, which needs its own sign-off and hand-off.
+Steps 2 and 4 need an initialized Kinbase and its configured keys. The forms of both signed texts
+still need the Kinbase owner's agreement.
 
 ## Kinbase adapter (M4)
 
@@ -566,8 +596,8 @@ reports the failing step. No repository-marker or version probe substitutes for 
 itself remains responsible for trust and authority. Calls use argument arrays, bounded time/output, and no credential lookup.
 An explicit `repo-uninitialized` fsck receipt reports unavailable even when the command exits
 successfully. An initialized but `unverified` repository remains reachable; its receipt grants
-no authority. A response that is not usable JSON, or that has a number too large to hold, reports
-unavailable too. Other successful fsck responses retain the existing availability behavior.
+no authority, so nothing in it signs off a version. A response that is not usable JSON, or that has
+a number too large to hold, reports unavailable too. Other successful fsck responses retain the existing availability behavior.
 A conflict or untrusted projection supplies no fixed values. Scope matching is exact against
 the configured scope; no organization-wide authority is inferred.
 
@@ -602,10 +632,48 @@ The viewer records comments/flags in private `feedback.jsonl` (author, versioned
 time). When available it submits through `kin kinbase submit --repo ... --type concept|question`
 with agent provenance; when unavailable it reports **not sent (Kinbase unavailable)**. The UI
 shows the actual receipt/error. Propose as direction mints the language and submits a decision
-naming its version and configured scope; **received** never implies **current**. Owned Unknowns
+naming its version and configured scope; **received** never implies **current**. It also shows the
+exact text to sign, whether or not Kinbase could be reached. Owned Unknowns
 from explain can be explicitly routed with `kinbase questions ask <id>`. No feedback action
 changes fixed inputs, validation outcomes or current direction on its own. There are no pushes,
 merges, deployments or automatic authority promotions.
+
+### Sign-off of a version
+
+**Proposed convention, awaiting confirmation with the Kinbase owner:** a direction statement signs
+off a version only when the whole statement is this object, with the full 64-character hash and no
+other key:
+
+```json
+{"kinbase-design":{"direction":"harbor@<64 lower-case hex>"}}
+```
+
+The result of **Propose as direction** and its receipt file hold that text as `statement`. Sign it
+as it stands. A sentence never counts, because "don't use harbor@…" names the version too. It can
+still show as `Direction: current`, which only means that Kinbase has a current direction fact.
+
+The viewer shows `This version: <state>.` with one sentence, and Apply records the same answer once,
+for the version it exports, as `sign_off` in `handoff.json`. The state is the first that fits:
+
+- `unknown`: Kinbase can't be reached, its fsck receipt doesn't say `"status": "ok"`, or no
+  direction key is configured.
+- `signed-off`: a current, trusted, authoritative direction fact in its configured scope names
+  exactly this version. One such scope is enough. The sentence also names a scope with another
+  version or a conflict.
+- `conflict`: Kinbase reports a conflict for a direction key.
+- `other-version`: such a fact names another version of this language, for example the one before
+  the last edit.
+- `not-signed`: no direction fact counts. The sentence says why.
+
+The record holds the facts that count in `facts`, and why each other direction key doesn't in
+`reasons`. The state and the sentence follow from those two alone. `TASK.md` and the Factory
+directive carry the recorded answer as a `Sign-off:` line. `factory-task` first checks that the
+record is well-formed, is for the version in the hand-off, and has the state that its facts and
+reasons give. If not, the directive says `unknown` and why. The sentence is written anew each time.
+The stored `message` is for people who open `handoff.json`, and is never read. Kinbase is not asked
+again, so a version that is signed after Apply needs a new hand-off for the record to say so. An
+Apply branch of the same version must be renamed or removed first. The answer only
+reports. No state stops Apply or `factory-task` or changes an exit code.
 
 ## Meaning layer (M5)
 
@@ -623,10 +691,11 @@ python -m kinbase_design meaning show my-system
 python -m kinbase_design meaning choose my-system css.text-secondary --author "Name" --accept
 python -m kinbase_design meaning choose my-system css.text-primary --author "Name" --property color --emphasis neutral
 python -m kinbase_design meaning choose my-system css.node-trigger --author "Name" --gap "No Vocabulary role"
-python -m kinbase_design meaning sync my-system
 python -m kinbase_design meaning propose my-system --author "Name"
+python -m kinbase_design meaning sync my-system
 python -m kinbase_design meaning draft my-system --language my-language --context base
 python -m kinbase_design meaning apply my-system my-language
+python -m kinbase_design save-draft my-language
 python -m kinbase_design meaning check my-language --corpus my-system
 python -m kinbase_design meaning impact color.primary --language harbor
 python -m kinbase_design meaning define listing-card.price
@@ -664,6 +733,12 @@ certified. Facts that disagree certify nothing for that token. `meaning propose`
 choices (never raw candidates) through `kin kinbase submit --type decision` with agent
 provenance; **received** never means certified.
 
+**Sign a mapping.** `meaning propose` returns `statement`, the exact JSON text to sign, also when
+nothing could be sent. Its receipt in `kinbase-receipts/` holds the same text. Sign only that text.
+The sent text has a sentence in front of it, and a fact with that sentence certifies nothing. After
+signing, run `meaning sync`. It lists each standards fact that supplied no mapping for this corpus
+under `unapplied`, with its state and the reason, and each refused mapping under `rejected`.
+
 **Proposed convention, awaiting confirmation with the Kinbase owner (G2):** the statement
 convention above gains a third optional member, keyed by corpus id and token path:
 
@@ -682,7 +757,10 @@ tie for one treatment none is placed, and a candidate with an unread qualifier i
 placed either. Where an emphasis has no text colour of its own, the neutral colour stands in. Each
 placed value records its mapping and standing; a certified one carries `kinbase:<fact_id>`.
 `meaning apply` re-places from the current mappings, starting from the ingest treatment so a
-withdrawn mapping leaves nothing behind. Unplaced tokens, ties, gaps and unexpressed contexts are
+withdrawn mapping leaves nothing behind. Ingest may have reused a mapped token where only its value
+fits. Such an inferred use gets a private copy of the value in a `stand-in` Style group, so that it
+doesn't break the mapping. A value that a source supplied or a person chose stays, also when a mapping
+names that treatment. Unplaced tokens, ties, gaps and unexpressed contexts are
 coverage findings on the draft. A language holds one context; a second context is a second
 language. The default context is `light` when the source has one. Reviewers' names, notes and
 source locations stay in the private workspace.
@@ -690,7 +768,10 @@ source locations stay in the private workspace.
 **Check.** `meaning check` compares every token reference in a library language with the corpus
 mappings of that token and of anything it aliases. A broken **certified** contract is a
 `violation` naming the fact and scope; a broken local choice or candidate is advisory `coverage`,
-labelled with its standing. The check is explicit and is not part of `validate` or `mint`, because
+labelled with its standing. It also reports a treatment that a mapping names and that holds another
+value, for example one that a person chose. Change the choice or the mapping to settle it. When only
+one font family is mapped, its use in every role is fine.
+The check is explicit and is not part of `validate` or `mint`, because
 a corpus lives in the private workspace and library validation must work without one.
 
 **Ask.** `meaning impact` answers, from the library alone: which tokens alias this one, which role,
@@ -749,8 +830,8 @@ under `verify/`. Margins, widths, line height and letter spacing are not judged.
 
 ### Hand-off to Factory
 
-`apply` now also writes what each Factory role needs. With `--branch`, these are committed beside
-the export so a run started from that branch can read them:
+`apply` also writes what each Factory role needs. With `--branch`, the contract files are committed
+beside the export so a run started from that branch can read them:
 
 ```sh
 python -m kinbase_design apply harbor --site /path/to/site --adapter generic --target-dir design --branch \
@@ -763,17 +844,25 @@ python -m kinbase_design apply harbor --site /path/to/site --adapter generic --t
   same renderer as the preview.
 - `<target-dir>/kinbase-design/expected.json`: the tester's oracle. Resolved treatments per scope,
   state and breakpoint, the closed set, and each construct's contract.
-- `TASK.md`, in the private bundle: the request verbatim, the pinned `id@hash`, which paths the
-  Coder must not receive and which the Tester receives, and the acceptance command.
+- `<target-dir>/kinbase-design/library/`: the pinned version, its vocabulary and its assets, for the
+  check. It is not the design library, and Apply writes nothing into that one.
+- `TASK.md`, in the private bundle: the request verbatim, the pinned `id@hash`, its
+  [sign-off](#sign-off-of-a-version), which paths the Coder must not receive and which the Tester
+  receives, and the check command.
 
-Factory needs no change. It already takes a task file, prepares separate Coder and Tester inputs
-from paths, and runs any command as the candidate check:
+Factory needs no change. It takes a task file, prepares separate Coder and Tester inputs from paths,
+and runs any command as the candidate check. Start it with `factory-task`, which checks the hand-off
+and writes the directive. Then run the check command from `TASK.md` on the exact candidate:
 
 ```sh
-git -C /path/to/site switch kinbase-design/harbor-HASH8
-harness/factory.sh checkout /path/to/bundle/TASK.md --repo /path/to/site
-harness/endgame.sh checkout COMMIT --repo /candidate -- kinbase-design verify harbor@HASH --page ... --inventory kinbase-design.inventory.json
+python -m kinbase_design factory-task HANDOFF_ID --run checkout --factory /path/to/harness/factory.sh
+harness/endgame.sh checkout COMMIT --repo /candidate -- kinbase-design verify harbor@HASH --page http://localhost:3000/checkout --inventory kinbase-design.inventory.json --library design/kinbase-design/library
 ```
+
+The check runs from the site's root and needs only the site, `kinbase-design` and its browser.
+`--library` names the committed copy. In `verify`, exit 0 means that the page complies, exit 1 lists
+findings, and exit 2 means that the check could not run, which is never a pass. An older hand-off has
+no committed library, and its command has no `--library`.
 
 Limits, stated plainly. No Factory run has been made through this hand-off; the commands above
 follow Factory's documented interface and were not executed here. Vocabulary v1's `form` is a

@@ -8,6 +8,7 @@ from uuid import uuid4
 from ..builder import current_builder, builder_label
 from ..config import APPLY_GIT_TIMEOUT_SECONDS,APPLY_DEFAULT_TARGET_DIR,KINBASE_FEEDBACK_LENGTH
 from ..inventory import INVENTORY_FILE,inventory_check
+from ..kinbase import sign_off
 from ..language.versions import digest
 from ..storage import inside,load_language,read_json,write_json,identifier
 from . import export_files
@@ -60,6 +61,11 @@ def verify_command(record):
     return command
 
 
+def sign_off_line(record):
+    answer=record.get('sign_off') or {'state':'unknown','message':'This hand-off has no record of one.'}
+    return 'Sign-off: `'+answer['state']+'`. '+answer['message']
+
+
 def factory_sections(record):
     """What each Factory role needs, in Factory's own terms: capability, guidance, testing."""
     folder=record['target_dir']+'/'+contract.FOLDER;oracle=record['target_dir']+'/'+contract.ORACLE
@@ -100,7 +106,7 @@ def task_text(record):
     identity=metadata(record['language'],record['adapter'],record.get('builder'))['$description']
     lines=['<!-- '+identity+' -->','# Apply Kinbase Design',
            '',builder_label(record.get('builder')), '',f'Target repository: `{record["site"]}`',f'Local branch: `{record["branch"]}`',
-           f'Target directory: `{record["target_dir"]}`',f'Language: `{record["language"]}`',
+           f'Target directory: `{record["target_dir"]}`',f'Language: `{record["language"]}`',sign_off_line(record),
            f'Adapter: `{record["adapter"]}`','',
            'Integrate the exported tokens and treatments with the site using its existing build conventions.',
            'Keep the inventory current. Resolve uncovered missing/violation findings and review unresolved evidence.',
@@ -178,6 +184,7 @@ def apply(library,workspace,language_id,site,adapter,target_dir=None,page_urls=(
     pack={**contract.files(document,vocabulary,load_samples(library,document['vocabulary']),record['language'],record['adapter'],
                            target_dir,sorted(files),verify_command(record)),**pinned}
     record['contract_files']=sorted(pack)
+    record['sign_off']=sign_off(library,reference)  # It can take a while, so the version is checked after it.
     # export_files reads the working copy itself. Its own label shows an edit that was undone again meanwhile.
     label=metadata(reference,adapter_reference,builder)['$description'].encode()
     if digest(load_language(library,language_id))!=version or not files['ATTRIBUTION.txt'].startswith(label):
