@@ -5,8 +5,13 @@ The Vocabulary owns the contracts. The worker collects first views separately.
 import re
 from ..findings import Finding, pointer
 from ..vocabulary import slot_map
+from . import first_view, rows
 
 HEADING = re.compile(r'h[1-6]')
+
+# The worker imports its summarizer after loading the structure collector.
+# Review rows only once the first view has filtered out failed renders.
+first_view.summarize = rows.summarize
 
 
 def slot_element(definition, observed):
@@ -26,7 +31,13 @@ def check(vocabulary, page, observed):
     file = f'vocabulary/{vocabulary["version"]}/vocabulary.json'
     findings = []
     if observed.get('firstView'):
-        findings.append({'page': page, '_first_view': observed['firstView']})
+        view = observed['firstView']
+        # Keep complete row observations in memory only. As with the first
+        # view's spans, retain the supporting measurements for review.
+        measured = [row for group in observed.get('controlRows', []) if (row := rows.measure(group))]
+        if measured:
+            view = dict(view, control_rows=measured)
+        findings.append({'page': page, '_first_view': view})
 
     def add(kind, rule, path, seen, expected, message, target):
         finding = Finding(kind, rule, file, path, seen, expected, message).to_dict()
