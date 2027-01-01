@@ -20,13 +20,17 @@ def validate_values(values):
         domain=DOMAINS[key]
         if key=='type-pairing':
             if value not in domain:raise ValueError('Unknown type pairing')
-        elif type(value) not in {int,float} or not math.isfinite(value) or not domain[0]<=value<=domain[1] or key=='hue-family' and value==360:
+        # Finite bounds reject NaN and infinities without converting huge JSON integers to floats.
+        elif type(value) not in {int,float} or not domain[0]<=value<=domain[1] or key=='hue-family' and value==360:
             raise ValueError('Value outside dimension domain: '+key)
     return dict(values)
 
 
-def seeds(brief):
-    words=set(re.findall(r'[a-z]+',brief.lower()));values=dict(DEFAULTS)
+def directions(brief,resources):
+    """Keep explicit directions even when their values coincide with defaults."""
+    imported=' '.join(item['text'] for item in resources.get('briefs',[]))
+    if imported:brief+=' '+imported
+    words=set(re.findall(r'[a-z]+',brief.lower()));values={}
     hues=[v for names,v in [(('blue','blues','ocean'),215),(('green','greens'),145),(('turquoise','teal'),175),
                            (('red','reds'),5),(('orange','sunset'),25),(('purple','violet'),275),(('pink',),325)] if words.intersection(names)]
     if hues:values['hue-family']=round(math.degrees(math.atan2(sum(math.sin(math.radians(h)) for h in hues),sum(math.cos(math.radians(h)) for h in hues)))%360)
@@ -34,7 +38,22 @@ def seeds(brief):
     if words.intersection({'family','families','young','casual'}):values.update(shape=24,formality=.2,**{'type-pairing':'rounded','type-scale':1.5})
     if words.intersection({'whimsical','playful','whimsy','engaging'}):values['whimsy']=.75
     if words.intersection({'formal','corporate'}):values.update(formality=.85,shape=2)
+    # Palette/image evidence is a starting point; its original values/bytes stay fixed.
+    if resources.get('colors'):
+        import colorsys
+        from ..checks.math import color
+        for raw in resources['colors']:
+            rgba=color(raw)
+            if rgba and max(rgba[:3])-min(rgba[:3])>.1:
+                hue,_,saturation=colorsys.rgb_to_hls(*rgba[:3])
+                values['hue-family']=round(hue*360,6)%360
+                values['saturation']=round(saturation,6)
+                break
     return values
+
+
+def seeds(brief,resources=None):
+    return {**DEFAULTS,**directions(brief,resources or {})}
 
 
 def distance(d,a,b):
