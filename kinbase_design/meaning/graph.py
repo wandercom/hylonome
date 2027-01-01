@@ -113,8 +113,9 @@ def decisions(workspace, corpus):
 def certification(workspace, corpus):
     path = inside(folder(workspace, corpus), 'certified.json')
     if path.exists():
-        return read_document(path)
-    return {'connected': False, 'reason': 'not synced', 'mappings': {}, 'rejected': [], 'conflicts': []}
+        # A snapshot from before unapplied facts were recorded has no such list.
+        return {'unapplied': [], **read_document(path)}
+    return {'connected': False, 'reason': 'not synced', 'mappings': {}, 'rejected': [], 'conflicts': [], 'unapplied': []}
 
 
 def effective(workspace, vocabulary, corpus):
@@ -157,6 +158,7 @@ def show(workspace, vocabulary, corpus):
     return {'corpus': corpus, 'vocabulary': document['vocabulary'], 'artifacts': document['artifacts'],
             'contexts': document['contexts'], 'tokens': len(document['tokens']), 'counts': counts,
             'certification': label, 'rejected': certified['rejected'], 'conflicts': certified['conflicts'],
+            'unapplied': certified['unapplied'],
             'mappings': list(mappings.values()), 'usage': document['usage'], 'problems': document['problems']}
 
 
@@ -200,16 +202,24 @@ def sync(library, workspace, vocabulary, corpus):
     """Replace the certification snapshot with what Kinbase reports as current now.
 
     Only an authoritative, trusted, in-scope current fact certifies. Kinbase unavailable
-    means unknown: the snapshot then certifies nothing.
+    means unknown: the snapshot then certifies nothing. A standards fact that supplies no
+    mapping for this corpus is listed in unapplied with the reason.
     """
     document = load(workspace, corpus)
     snapshot = kinbase.status(library)
-    record = {'connected': snapshot['connected'], 'reason': snapshot.get('reason'), 'mappings': {}, 'rejected': [], 'conflicts': []}
+    record = {'connected': snapshot['connected'], 'reason': snapshot.get('reason'), 'mappings': {}, 'rejected': [], 'conflicts': [], 'unapplied': []}
     for fact in snapshot.get('facts', []):
-        if not fact.get('fixed'):
+        supplied = fact.get('mappings', {}).get(corpus, {}) if fact.get('fixed') else {}
+        if not supplied:
+            if fact['kind'] == 'standards':
+                message = ('Holds no mappings for corpus ' + corpus if fact.get('fixed') else
+                           'No current fact' if fact['state'] == 'unknown' else fact['application'])
+                current = fact['current'] if isinstance(fact['current'], dict) else {}
+                record['unapplied'].append({'scope': fact['scope'], 'key': fact['key'], 'state': fact['state'],
+                                            'fact_id': current.get('fact_id'), 'message': message})
             continue
         fact_id = fact['current']['fact_id']
-        for subject, meaning in sorted(fact.get('mappings', {}).get(corpus, {}).items()):
+        for subject, meaning in sorted(supplied.items()):
             entry = document['tokens'].get(subject)
             problem = ('The token is not in this corpus' if entry is None else
                        ground(meaning, entry['type'], vocabulary))
@@ -224,12 +234,17 @@ def sync(library, workspace, vocabulary, corpus):
         # Authorities that disagree certify nothing for that token.
         record['mappings'].pop(subject, None)
     record['conflicts'] = sorted(set(record['conflicts']))
+    record['unapplied'].sort(key=lambda entry: (entry['scope'], entry['key']))
     write_document(inside(folder(workspace, corpus), 'certified.json'), record)
     return show(workspace, vocabulary, corpus)
 
 
 def propose(library, workspace, vocabulary, corpus, author, subjects=()):
-    """Send locally chosen mappings to Kinbase as evidence. Received never means certified."""
+    """Send locally chosen mappings to Kinbase as evidence. Received never means certified.
+
+    The returned statement is the exact text to sign: sync certifies from it alone, never
+    from the sentence around it in the text that is sent.
+    """
     if not isinstance(author, str) or not author.strip() or len(author) > 200:
         raise ValueError('A proposal needs an author')
     mappings = effective(workspace, vocabulary, corpus)
@@ -246,5 +261,5 @@ def propose(library, workspace, vocabulary, corpus, author, subjects=()):
         raise ValueError('Proposal exceeds the Kinbase submission bound; propose fewer tokens with --subject')
     result = kinbase.submit(library, text, 'decision')
     receipt_id = 'meaning-' + uuid4().hex
-    write_json(inside(workspace, 'kinbase-receipts', receipt_id + '.json'), result)
-    return {'id': receipt_id, 'corpus': corpus, 'proposed': sorted(chosen), 'submission': result}
+    write_json(inside(workspace, 'kinbase-receipts', receipt_id + '.json'), {**result, 'statement': statement})
+    return {'id': receipt_id, 'corpus': corpus, 'proposed': sorted(chosen), 'statement': statement, 'submission': result}
