@@ -153,6 +153,7 @@ def map_sections(mapping_file, sections_file, out):
               'site':deepcopy(mapping.get('site',{})),'blocks':[]}
     if 'footer' in mapping:document['footer']=deepcopy(mapping['footer'])
     mapping_invalid=False
+    block_ids=set()
     for i,record in enumerate(records):
         p=prefix+pointer(i)
         if not isinstance(record,dict) or not isinstance(record.get('type'),str) or ('variant' in record and not isinstance(record['variant'],str)):
@@ -196,6 +197,9 @@ def map_sections(mapping_file, sections_file, out):
                     continue
                 images=embedded_alts(field,value,flags,position)
                 invalid=mapped_value_findings(rule['block'],field,value,item=not allow_global)
+                if field=='id' and not invalid:
+                    if value in block_ids:invalid=[('','a unique fragment id beginning with a letter')]
+                    else:block_ids.add(value)
                 if invalid:
                     omit(source_pointer,invalid)
                     missing_origins[dest]=source_pointer
