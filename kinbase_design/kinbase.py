@@ -45,7 +45,7 @@ def command(arguments,cwd=None):
         stdout=out.read().decode('utf-8',errors='replace');stderr=err.read().decode('utf-8',errors='replace')
     log.info('kinbase_command executable=%s status=%s',Path(arguments[0]).name,process.returncode)
     try:receipt=parse_json(stdout)
-    except ValueError:receipt=stdout
+    except (ValueError,RecursionError):receipt=stdout
     return {'ok':process.returncode==0,'receipt':receipt,'stdout':stdout,'stderr':stderr,
             'error':(stderr or stdout or 'Kinbase command failed') if process.returncode else None}
 
@@ -99,7 +99,7 @@ def explain(settings,repo,scope,key,kind):
     result=command([settings.binary,'explain',key,'--repo',str(repo),'--decision',settings.decision,'--json'],cwd=repo)
     if not result['ok']:return None,result['error']
     receipt=result['receipt']
-    if not isinstance(receipt,dict) or receipt.get('state') not in {'current','conflict','unknown'}:
+    if not isinstance(receipt,dict) or receipt.get('state') not in ('current','conflict','unknown'):
         return None,'Kinbase explain returned an invalid response'
     current=receipt.get('current')
     entry={'kind':kind,'scope':scope,'key':key,'state':receipt['state'],'current':current,
@@ -110,7 +110,8 @@ def explain(settings,repo,scope,key,kind):
         authoritative=current.get('standing')=='authoritative'
         in_scope=current.get('scope')==scope
         fact_id=current.get('fact_id')
-        parsed=machine_statement(current.get('statement'))
+        try:parsed=machine_statement(current.get('statement'))
+        except RecursionError:parsed=None  # Nested too deep to read, so it is text like any other.
         if receipt.get('trusted') is False:entry['application']='Untrusted projection — no value applied'
         elif not in_scope:entry['application']='Outside configured scope — no value applied'
         elif not authoritative:entry['application']='Suggestion — not a fixed input'
@@ -183,7 +184,8 @@ def sign_off(library,reference,snapshot=None):
     if not snapshot['connected']:state,message='unknown','Kinbase could not be reached, so this version may or may not be signed off.'
     elif not directions:state,message='unknown','No direction key is configured for Kinbase.'
     elif exact:state,message='signed-off','Exactly this version is signed off for '+named(exact)+(
-        ', and another version for '+named(other) if other else '')+'.'
+        ', and another version for '+named(other) if other else '')+(
+        ', and Kinbase reports a conflict for scope '+', '.join(conflicts) if conflicts else '')+'.'
     elif conflicts:state,message='conflict','Kinbase reports a conflict about the direction for scope '+', '.join(conflicts)+'.'
     elif other:state,message='other-version','Another version of this language is signed off for '+named(other)+'.'
     elif reasons:state,message='not-signed','No direction fact counts as a sign-off of this version ('+'; '.join(reasons)+').'

@@ -482,8 +482,8 @@ never a passing screenshot report. Omit `--page-url` for an offline bundle witho
 
 With `--branch`, Apply creates `kinbase-design/<language>-<hash8>` in the target repository,
 commits the export and the design contract under the target directory, and leaves the site's checkout and unrelated work
-alone. If the language changes while Apply runs, Apply stops without a branch and says to run it
-again. It uses an isolated temporary worktree and never pushes, merges, opens remote PRs, or
+alone. Contract files of an earlier hand-off that the site already holds are replaced. If the language
+changes while Apply runs, Apply stops without a branch and says to run it again. It uses an isolated temporary worktree and never pushes, merges, opens remote PRs, or
 deploys. An existing branch with that name is reported rather than overwritten. Uncovered
 inventory findings stay in the hand-off for the implementer; a hand-off is not deployment approval.
 
@@ -517,7 +517,8 @@ Common `--library` and `--workspace` options select the existing language and ha
 characters matching `[a-z0-9][a-z0-9._-]*`; Factory itself refuses an existing run id.
 
 `factory-task` requires an Apply hand-off created with `--branch`. It refuses a changed language
-version, deleted or moved branch, and missing, added or changed export or contract files.
+version, deleted or moved branch, and missing, added or changed export or contract files. The
+hand-off commit says which files there are, so a list and copies that lost the same file are refused too.
 Refusals exit 1 with one reason on stderr and invoke nothing. Existing Apply behavior is unchanged.
 
 The command writes a deterministic `directive.md` with a `kinbase-design-directive/1` JSON block:
@@ -525,7 +526,8 @@ language and adapter versions, vocabulary, pinned branch and commit, repository-
 export paths with SHA-256 hashes, finding counts, constraints and acceptance criteria. It also holds
 the request verbatim, the pages to verify, the contract files with their hashes, which of them is for
 the tester only, the check command, and the [sign-off](#sign-off-of-a-version) that Apply recorded.
-A hand-off from before the contract has none of that and is still accepted. Factory is
+A hand-off from before the contract has no contract files and no check command. It is still accepted
+if its commit has no contract either. Factory is
 instructed to add the generic hooks to maintained components, load the exported stylesheets,
 preserve content and reading order outside what the request asks for, report unmatched components and findings, and validate the real
 site build. Export and contract files must stay unchanged. The directive includes no Design workspace/library
@@ -652,7 +654,8 @@ for the version it exports, as `sign_off` in `handoff.json`. The state is the fi
 
 - `unknown`: Kinbase can't be reached, or no direction key is configured.
 - `signed-off`: a current, trusted, authoritative direction fact in its configured scope names
-  exactly this version. One such scope is enough.
+  exactly this version. One such scope is enough. The sentence also names a scope with another
+  version or a conflict.
 - `conflict`: Kinbase reports a conflict for a direction key.
 - `other-version`: such a fact names another version of this language, for example the one before
   the last edit.
@@ -747,7 +750,8 @@ placed value records its mapping and standing; a certified one carries `kinbase:
 `meaning apply` re-places from the current mappings, starting from the ingest treatment so a
 withdrawn mapping leaves nothing behind. Ingest may have reused a mapped token where only its value
 fits. Such an inferred use gets a private copy of the value in a `stand-in` Style group, so that it
-doesn't break the mapping. Unplaced tokens, ties, gaps and unexpressed contexts are
+doesn't break the mapping. A value that a source supplied or a person chose stays, also when a mapping
+names that treatment. Unplaced tokens, ties, gaps and unexpressed contexts are
 coverage findings on the draft. A language holds one context; a second context is a second
 language. The default context is `light` when the source has one. Reviewers' names, notes and
 source locations stay in the private workspace.
@@ -755,7 +759,9 @@ source locations stay in the private workspace.
 **Check.** `meaning check` compares every token reference in a library language with the corpus
 mappings of that token and of anything it aliases. A broken **certified** contract is a
 `violation` naming the fact and scope; a broken local choice or candidate is advisory `coverage`,
-labelled with its standing. When only one font family is mapped, its use in every role is fine.
+labelled with its standing. It also reports a treatment that a mapping names and that holds another
+value, for example one that a person chose. Change the choice or the mapping to settle it. When only
+one font family is mapped, its use in every role is fine.
 The check is explicit and is not part of `validate` or `mint`, because
 a corpus lives in the private workspace and library validation must work without one.
 

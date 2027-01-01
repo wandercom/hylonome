@@ -5,6 +5,7 @@ stand-in reports the facts each test gives it; it is not evidence of a real auth
 """
 from html import unescape
 import json
+import sys
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -134,7 +135,8 @@ def test_two_scopes_are_both_listed_in_order_and_one_exact_fact_is_enough(case):
     # A conflict in one scope is stated unless another scope names exactly this version.
     conflict = {"state": "conflict", "trusted": True, "unknowns": [], "current": None}
     set_facts(case.seam, **{KEY: conflict})
-    assert answer(case)["state"] == "signed-off"
+    result = answer(case)
+    assert result["state"] == "signed-off" and "conflict for scope brand" in result["message"]
     set_facts(case.seam, **{"design/shop": signed(OTHER, scope="shop")})
     assert answer(case)["state"] == "conflict"
 
@@ -159,6 +161,23 @@ def test_no_answer_stops_apply_or_the_dry_factory_task(case, tmp_path):
     _, payload, prose = directive_document(handoff.bundle / "directive.md")
     assert payload["sign_off"] is None
     assert "Sign-off: `unknown`. This hand-off has no record of one." in prose.splitlines()
+
+
+@pytest.mark.parametrize("name, sections, state", [
+    ("state of another type", {"explain": {KEY: {"state": ["current"], "current": None}}}, "unknown"),
+    ("response nested too deep", {}, "unknown"),
+    ("statement nested too deep", {"explain": {KEY: fact("[" * 200_000)}}, "not-signed"),
+])
+def test_an_answer_that_cannot_be_read_stops_nothing(case, tmp_path, name, sections, state):
+    unknown = {"state": "unknown", "trusted": True, "unknowns": [], "current": None}
+    if "explain" in sections:
+        sections = {"explain": {"design/brand": unknown, "design/rhythm": unknown, **sections["explain"]}}
+    else:
+        (case.seam.directory / "kinbase").write_text(f"#!{sys.executable}\nprint('[' * 200_000)\n")
+    update_responses(case.seam.directory, **sections)
+    handoff = prepare_handoff(case.library, case.language, tmp_path)
+    assert json.loads((handoff.bundle / "handoff.json").read_text())["sign_off"]["state"] == state
+    assert f"This version: {state}. " in viewer(case)
 
 
 def test_no_direction_key_is_unknown(case):
