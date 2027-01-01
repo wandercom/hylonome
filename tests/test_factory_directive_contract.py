@@ -41,6 +41,26 @@ def edit_record(case, **changes):
     path.write_text(json.dumps(record))
 
 
+def recommit(case, change):
+    """Record one changed commit, so that the branch is where the record says it is."""
+    git(case.repo, "switch", case.branch)
+    change(case.repo / TARGET)
+    git(case.repo, "add", "--all")
+    git(case.repo, "commit", "-m", "Change the hand-off")
+    case.commit = git(case.repo, "rev-parse", "HEAD")
+    git(case.repo, "switch", "main")
+    edit_record(case, local_branch={"branch": case.branch, "commit": case.commit})
+
+
+def refusal(case, tmp_path):
+    """The one-line error of a run that started nothing."""
+    spy = recorder(tmp_path / "entrypoint")
+    result = task_cli(case, "refused", factory=spy.path, code=1)
+    assert_refusal(case, spy, result)
+    assert not case.worktree.exists()
+    return result.stderr
+
+
 def test_the_contract_files_carry_the_committed_hashes_and_one_tester_only_file(case):
     text, payload, prose = directive(case)
     recorded = json.loads((case.bundle / "handoff.json").read_text())["contract_files"]
@@ -90,6 +110,7 @@ def test_the_check_command_is_the_one_in_the_task(case):
 def test_a_handoff_from_before_the_contract_is_accepted_without_a_check(case):
     edit_record(case, contract_files=None, request=None, verify_pages=None)
     shutil.rmtree(case.bundle / "contract")
+    recommit(case, lambda target: shutil.rmtree(target / "kinbase-design"))
     text, payload, _ = directive(case)
     assert payload["contract"] is payload["oracle"] is payload["acceptance_command"] is None
     assert payload["contract_files"] == []
@@ -126,11 +147,76 @@ def test_a_changed_contract_starts_nothing(case, tmp_path, defect):
         edit_record(case, contract_files=None)
     elif defect == "other-commit-bytes":
         # The bundle and its record agree with each other; only the commit differs.
-        git(case.repo, "switch", case.branch)
-        (case.repo / FOLDER / "CONTRACT.md").write_text("# Another contract\n")
-        git(case.repo, "commit", "-am", "Change the contract")
-        commit = git(case.repo, "rev-parse", "HEAD")
-        git(case.repo, "switch", "main")
-        edit_record(case, local_branch={"branch": case.branch, "commit": commit})
+        recommit(case, lambda target: (target / "kinbase-design" / "CONTRACT.md").write_text("# Another contract\n"))
     assert_refusal(case, spy, task_cli(case, "refused", factory=spy.path, code=1))
     assert not case.worktree.exists()
+
+
+@pytest.mark.parametrize("names", [None, []], ids=["no-list", "empty-list"])
+def test_a_handoff_that_lost_its_list_and_its_copies_is_not_an_old_one(case, tmp_path, names):
+    recorded = json.loads((case.bundle / "handoff.json").read_text())["contract_files"]
+    edit_record(case, contract_files=names)
+    shutil.rmtree(case.bundle / "contract")
+    error = refusal(case, tmp_path)
+    assert all(name in error for name in recorded), "Every lost file is named"
+
+
+@pytest.mark.parametrize("lost", [["kinbase-design/markup/card.html"], "library"])
+def test_a_list_and_copies_that_agree_on_fewer_files_than_the_commit_are_refused(case, tmp_path, lost):
+    names = json.loads((case.bundle / "handoff.json").read_text())["contract_files"]
+    if lost == "library":
+        lost = [name for name in names if name.startswith("kinbase-design/library/")]
+    for name in lost:
+        (case.bundle / "contract" / name.removeprefix("kinbase-design/")).unlink()
+    kept = [name for name in names if name not in lost]
+    edit_record(case, contract_files=kept)
+    error = refusal(case, tmp_path)
+    assert lost and all(name in error for name in lost)
+    assert not any(name in error for name in kept)
+
+
+def test_a_list_alone_with_fewer_files_than_the_commit_is_refused(case, tmp_path):
+    names = json.loads((case.bundle / "handoff.json").read_text())["contract_files"]
+    edit_record(case, contract_files=[name for name in names if name != "kinbase-design/markup/card.html"])
+    assert "kinbase-design/markup/card.html" in refusal(case, tmp_path)
+
+
+def test_a_committed_contract_file_that_nobody_recorded_is_refused(case, tmp_path):
+    recommit(case, lambda target: (target / "kinbase-design" / "markup" / "late é.html").write_text("<p>late</p>"))
+    assert r"kinbase-design/markup/late \u00e9.html" in refusal(case, tmp_path)
+
+
+@pytest.mark.parametrize("lost", ["nothing", "list-and-copies"])
+def test_a_commit_whose_contract_cannot_be_read_is_refused(case, tmp_path, lost):
+    if lost == "list-and-copies":
+        edit_record(case, contract_files=None)
+        shutil.rmtree(case.bundle / "contract")
+    tree = git(case.repo, "rev-parse", f"{case.commit}:{FOLDER}")
+    (case.repo / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+    assert "cannot be read" in refusal(case, tmp_path)
+
+
+def test_an_export_file_lost_from_the_list_and_the_copies_is_refused(case, tmp_path):
+    names = json.loads((case.bundle / "handoff.json").read_text())["export_files"]
+    edit_record(case, export_files=[name for name in names if name != "roles.css"])
+    (case.bundle / "export" / "roles.css").unlink()
+    assert "roles.css" in refusal(case, tmp_path)
+
+
+def test_a_second_handoff_replaces_the_contract_that_the_site_already_holds(case, language):
+    """The site merged the first hand-off; its pinned version is no part of the second one."""
+    first = json.loads((case.bundle / "handoff.json").read_text())
+    git(case.repo, "merge", "--ff-only", case.branch)
+    language["style"]["color"]["ink"]["$value"] = "#654321"
+    case.library.write(language)
+    previous = set((case.library.workspace / "handoffs").glob("*/TASK.md"))
+    case.library.cli("apply", language["id"], "--site", case.repo, "--adapter", "generic", "--target-dir", TARGET,
+                     "--branch", cwd=case.library.project, timeout=45)
+    case.bundle = find_handoff(case.library, previous)
+    case.handoff = case.bundle.name
+    record = json.loads((case.bundle / "handoff.json").read_text())
+    assert set(first["contract_files"]) - set(record["contract_files"]), "the second pins another version"
+    committed = git(case.repo, "ls-tree", "-r", "--name-only", record["local_branch"]["commit"], "--", FOLDER).splitlines()
+    assert committed == [f"{TARGET}/{name}" for name in record["contract_files"]]
+    _, payload, _ = directive(case)
+    assert [file["path"] for file in payload["contract_files"]] == committed

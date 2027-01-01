@@ -43,34 +43,43 @@ def rules(request):
     return constraints,acceptance
 
 
-def committed_file(repo, commit, path):
-    """Read exact blob bytes; Apply's text Git helper strips output whitespace."""
+def read_commit(repo, problem, *args):
+    """Read exact bytes; Apply's text Git helper strips output whitespace."""
     try:
-        result = subprocess.run(['git','-c','core.hooksPath=/dev/null','-C',str(repo),
-                                 'show',commit+':'+path],capture_output=True,timeout=APPLY_GIT_TIMEOUT_SECONDS)
+        result = subprocess.run(['git','-c','core.hooksPath=/dev/null','-C',str(repo),*args],
+                                capture_output=True,timeout=APPLY_GIT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         raise ValueError('Export verification timed out') from None
-    if result.returncode:raise ValueError('Export file absent at the hand-off commit: '+path)
+    if result.returncode:raise ValueError(problem)
     return result.stdout
 
 
+def committed_file(repo, commit, path):
+    return read_commit(repo,'Export file absent at the hand-off commit: '+path,'show',commit+':'+path)
+
+
+def paths_below(listing, target):
+    """The names under the target directory in a NUL-separated Git listing."""
+    paths = (os.fsdecode(path) for path in listing.split(b'\0'))
+    return {path.removeprefix(target+'/') for path in paths if path.startswith(target+'/')}
+
+
 def checked_contract(record, bundle, repo, commit, target):
-    """Compare the contract with its bundle copies and the commit, as the export files are."""
+    """The commit says which contract files exist; the record and the bundle copies must both agree."""
     names,copies = record.get('contract_files',[]),bundle/'contract'
-    if names==[]:
-        # Hand-offs from before the contract have neither the list nor the folder.
-        if copies.exists() or copies.is_symlink():raise ValueError('Hand-off contract manifest is missing')
-        return []
-    if not isinstance(names,list) or any(not isinstance(n,str) or not n.startswith(contract.FOLDER+'/') for n in names):
+    committed = paths_below(read_commit(repo,'The contract cannot be read at the hand-off commit: '+commit,'--literal-pathspecs',
+        'ls-tree','-r','-z','--name-only','--full-tree',commit,'--',target+'/'+contract.FOLDER),target)
+    # Hand-offs from before the contract have no list, no folder and no contract in their commit.
+    if names==[] and not committed and not copies.exists() and not copies.is_symlink():return []
+    if not isinstance(names,list) or any(not isinstance(n,str) for n in names) or len(set(names))!=len(names):
         raise ValueError('Hand-off contract manifest is invalid')
-    if len(set(names))!=len(names) or not {contract.GUIDE,contract.ORACLE}<=set(names):
-        raise ValueError('Hand-off contract manifest is incomplete')
-    for name in names:
-        try:target_directory(name)
-        except ValueError:raise ValueError('Hand-off contract manifest names a file outside its folder') from None
     copies = inside(bundle,'contract')
-    if set(names)!={contract.FOLDER+'/'+p.relative_to(copies).as_posix() for p in copies.rglob('*') if p.is_file()}:
-        raise ValueError('Hand-off contract copies are partial or changed')
+    held = {contract.FOLDER+'/'+p.relative_to(copies).as_posix() for p in copies.rglob('*') if p.is_file()}
+    differences = [place+' '+verb+' '+', '.join(code(path) for path in sorted(paths))
+                   for place,found in (('the manifest',set(names)),('the copies',held))
+                   for verb,paths in (('without',committed-found),('with extra',found-committed)) if paths]
+    if differences:raise ValueError('Hand-off contract differs from its commit: '+'; '.join(differences))
+    if not {contract.GUIDE,contract.ORACLE}<=committed:raise ValueError('Hand-off contract is incomplete')
     files = []
     for name in sorted(names):
         data = inside(copies,name.removeprefix(contract.FOLDER+'/')).read_bytes()
@@ -111,6 +120,11 @@ def checked_handoff(library, workspace, handoff_id):
     copies = inside(bundle,'export')
     if set(names)!={p.relative_to(copies).as_posix() for p in copies.rglob('*') if p.is_file()}:
         raise ValueError('Hand-off export copies are partial or changed')
+    # The target directory may hold files of the site, so only what this commit wrote must be listed.
+    written = paths_below(read_commit(repo,'The export cannot be read at the hand-off commit: '+commit,
+        'diff-tree','--root','-r','-z','--no-commit-id','--name-only','--no-renames','--diff-filter=d',commit),target)
+    unlisted = sorted(name for name in written-set(names) if not name.startswith(contract.FOLDER+'/'))
+    if unlisted:raise ValueError('Hand-off export manifest lacks committed files: '+', '.join(map(code,unlisted)))
     files = []
     export_bytes = {}
     for name in sorted(names):
