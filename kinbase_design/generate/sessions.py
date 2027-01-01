@@ -34,13 +34,14 @@ def create(workspace,state):
 
 
 @contextmanager
-def locked(workspace,session):
+def locked(workspace,session,*,full_history=False):
     """Read after locking and publish only from this snapshot, without relocking."""
     root=folder(workspace,session)
     with _choice_lock(root):
         state=read(workspace,session)
+        log=_choices(root)
         def save():write_json(inside(root,'session.json'),state)
-        yield state,effective(_choices(root)),save
+        yield state,log if full_history else effective(log),save
 
 
 def choices(workspace,session):

@@ -67,6 +67,49 @@ def test_shape_suggestion_seeds_both_candidates_without_answering_the_interview(
     assert log_bytes(root) == b""
 
 
+@pytest.mark.parametrize("shape, formality, radii, tones, radius_a, tracking_a", [
+    (9.60001, 0.30001, (0.00001, 19.20001), (0.00001, 0.60001), "0.00001px", "0.000006px"),
+    (11, 0.4, (1.4, 20.6), (0.1, 0.7), "1.4px", "0.06px"),
+])
+def test_compared_priors_keep_decimal_pixel_endpoints(library, kinbase_seam, monkeypatch, shape,
+                                                      formality, radii, tones, radius_a, tracking_a):
+    fixed = {"hue-family": 120, "value-contrast": 1, "saturation": 0.5,
+             "type-pairing": "serif", "type-scale": 1.25, "density": 8}
+    set_facts(kinbase_seam, **{
+        "design/brand": suggestion({"shape": shape, "formality": formality}),
+        "design/rhythm": machine_fact(dimensions=fixed, scope="rhythm", identity="fact-rhythm"),
+    })
+    session, root, _ = start(library, BRIEF)
+    first = pair(library, session, root)
+    assert first["dimensions"] == ["shape", "formality"]
+    assert values(first, "shape") == radii
+    assert values(first, "formality") == tones
+    assert radius(library, session, first["a"]) == radius_a
+    directory = candidate_directory(library, session, first["a"])
+    assert read_json(directory / "working.json")["style"]["type"]["tracking"]["$value"] == tracking_a
+    assert pair(library, session, root) == first
+
+    choose(library, session, root, first, "A")
+    following = pair(library, session, root)
+    assert values(following, "shape") == (radii[0], radii[0])
+    assert values(following, "formality") == (tones[0], tones[0])
+    # The chosen endpoints also feed the mood board and the interview samples.
+    board = generate.moodboard(library.library, library.workspace, session)
+    item = next(item for item in board if item["id"] == "whimsy-1")
+    style = read_json(library.workspace / item["preview"] / "working.json")["style"]
+    assert style["shape"]["radius"]["$value"] == radius_a
+    assert style["type"]["tracking"]["$value"] == tracking_a
+    samples = generate.interview_samples(library.library, library.workspace, session)
+    for dimension, chosen in (("shape", radii[0]), ("formality", tones[0])):
+        question, = [entry for entry in samples if entry["dimension"] == dimension]
+        selected, = [candidate for candidate in question["candidates"] if candidate["selected"]]
+        assert selected["values"][dimension] == chosen and type(selected["values"][dimension]) is float
+    draft = retained_draft(library, session, monkeypatch)
+    style = read_json(draft / "working.json")["style"]
+    assert style["shape"]["radius"]["$value"] == radius_a
+    assert style["type"]["tracking"]["$value"] == tracking_a
+
+
 def test_neither_widens_around_only_the_trusted_standard(library, kinbase_seam):
     untrusted = suggestion({"hue-family": 75}, scope="rhythm", identity="fact-untrusted")
     untrusted["trusted"] = False
@@ -362,6 +405,64 @@ def test_refresh_preserves_the_chosen_hue_and_counts_only_answered_rounds(librar
     assert pair(library, session, root).get("done") is True
     assert log_bytes(root).startswith(history)
     assert log_records(root) == [b, last]
+
+
+def test_repeated_replacements_retain_only_history_and_the_current_offer(library):
+    session, root, _ = start(library, BRIEF)
+    first = pair(library, session, root)
+    a = choose(library, session, root, first, "A")
+    choose(library, session, root, first, "neither", supersedes=a["id"])
+    history = log_bytes(root)
+    previous = pair(library, session, root)
+    for shape in (28, 0, 12):
+        generate.interview(library.workspace, session, {"shape": shape})
+        current = pair(library, session, root)
+        assert current["round"] == 2 and current["pair"] != previous["pair"]
+        assert values(current, "shape") == (shape, shape)
+        assert read_json(root / "session.json")["pairs"] == {first["pair"]: first, current["pair"]: current}
+        assert pair(library, session, root) == current
+        assert_rejected(library, session, root, previous, "A")
+        assert log_bytes(root) == history
+        previous = current
+    choose(library, session, root, previous, "B")
+    assert log_bytes(root).startswith(history)
+
+
+def test_replacement_fits_a_session_full_of_stale_unanswered_offers(library):
+    session, root, _ = start(library, BRIEF)
+    generate.interview(library.workspace, session, {"value-contrast": 0.800001})
+    first = pair(library, session, root)
+    path = root / "session.json"
+    state = read_json(path)
+
+    # Older sessions can contain many distinct centers with identical clamped endpoints.
+    # Each six-place center and generated pair id takes the same space on disk.
+    def add_stale(index):
+        key = f"pair-{index:016x}"
+        center = (800001 + 10 * index) / 1000000
+        starting = {**first["starting_values"], "value-contrast": center}
+        state["pairs"][key] = {**first, "pair": key, "starting_values": starting}
+
+    def encoded():
+        return (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode()
+
+    limit = 4 * 1024 * 1024
+    size = len(encoded())
+    add_stale(1)
+    cost = len(encoded()) - size
+    for index in range(2, (limit - size) // cost + 1):
+        add_stale(index)
+    path.write_bytes(encoded())
+    assert 0 <= limit - path.stat().st_size < cost
+
+    generate.interview(library.workspace, session, {"value-contrast": 0.900001})
+    current = pair(library, session, root)
+    assert current["round"] == 1 and current["pair"] != first["pair"]
+    assert values(current, "value-contrast") == values(first, "value-contrast")
+    assert read_json(path)["pairs"] == {current["pair"]: current}
+    assert log_bytes(root) == b""
+    assert pair(library, session, root) == current
+    choose(library, session, root, current, "A")
 
 
 def test_an_interview_change_masked_by_a_choice_reuses_the_current_offer(library):

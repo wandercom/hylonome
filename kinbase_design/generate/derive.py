@@ -16,7 +16,7 @@ from ..render import build_preview
 from ..storage import inside,identifier
 from ..vocabulary import load
 from . import sessions
-from .planning import starting_values
+from .planning import starting_values,render_values
 from .theory import language
 
 
@@ -95,7 +95,7 @@ def derive(library,workspace,session,language_id):
         state['resources']['kinbase']=snapshot;save()
         preferences=sessions.preferences(state,active)['settled']
         values=starting_values(state,preferences);vocabulary=load(library)
-        document,provenance,_=language(language_id,vocabulary,values,state['resources'],preferences)
+        document,provenance,_=language(language_id,vocabulary,render_values(values),state['resources'],preferences)
         write_draft(workspace,language_id,document)
         shutil.copytree(inside(sessions.folder(workspace,session),'assets'),inside(root,'assets'),dirs_exist_ok=True)
         draft_state={'artifacts':state['artifacts'],'facts':facts(document,values),'views':[],'references':[],

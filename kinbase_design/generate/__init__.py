@@ -5,8 +5,7 @@ from . import sessions
 from .sessions import interview,choose,settled
 from .dimensions import DOMAINS,seeds,alternatives
 from .resources import prepare
-from .candidates import materialize
-from .planning import pair,baseline,starting_values
+from .planning import pair,baseline,starting_values,materialize
 from .specimens import filename
 
 
