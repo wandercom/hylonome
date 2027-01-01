@@ -91,6 +91,32 @@ what each one becomes:
 | Two buttons that read the same | `answer-label` | Labels that differ by more than spaces or capitals |
 | "Yes", "OK", "Confirm" | `answer-label` | The act itself: "Send the invoice" |
 
+## Figures and the controls beside them
+
+Some of what a person checks is a line of figures: how many workers are busy, what has been spent, what
+is free. They look at it many times a day and change something there once in a while. The line is drawn
+for the looking.
+
+1. **A control is never heavier than the figure it changes.** Its outline, its fill and its text are no
+   taller and no bolder than the figures on that line. The area that takes the press can be larger than
+   what is drawn, so it can still be hit with a finger.
+2. **What is rare is quiet.** Asking for more of something, or changing a limit, is done once in a while.
+   It waits behind the figure that it changes, or as a plain mark beside it.
+3. **Figures come in named groups,** and the name says what is counted: "Workers 5 of 12 busy". A number
+   without its noun has to be worked out every time.
+4. **Several figures of one kind fold into one.** The total stays on the line, and one quiet button opens
+   the figure for each machine, with the controls there. Three boxes with a plus each are six things to
+   look past.
+5. **What isn't known is said in words,** in gray: "No reading". A question mark in the color of an ask
+   reads as an ask. Rule 3 above holds here: that color belongs to what needs the person.
+6. **A dashed outline means an empty place** that something can be put in. It is never the outline of a
+   button.
+
+This came from a real line. Each machine had its own pill, with a dashed "+" in a circle that was taller
+than the number beside it, and an unknown count was an amber "?". The person who used it read the amber as
+something to do, and the buttons as the point of the line. Of three redrawn versions they chose the one
+with a single button: "Workers 5 of 12 busy", which opens to each machine.
+
 ## Cost
 
 `attention check` counts what a feed put a person through. These are counts, not minutes; nothing
@@ -165,6 +191,7 @@ level and refuses a malformed one.
 | News in batches, not switched off | Evidence. Three batches a day beat a constant stream; no notifications at all raised anxiety | [Fitz et al. 2019](https://scholars.duke.edu/publication/1402953) |
 | The statement and its buttons together, live | Judgement. Supported by the convention that an alert is removed when its condition ends | 14 CFR 25.1322 |
 | 160 characters, 32 on a button, 24 hours | Judgement | |
+| A control is never heavier than the figure it changes, and several figures of one kind fold into one button | Judgement. One person's pick between three drawings of one line | |
 
 A common red and amber fail one of these checks. `#b3261e` and `#8a5a00` have a color difference of
 1.5 to a person with deuteranopia, which is the same color. The shipped pair is at least 12.5 apart
@@ -198,5 +225,7 @@ under each simulated deficiency, in light and in dark.
   guess from the wording.
 - The buttons on the rendered page are a picture. They show where an answer goes, not that it arrives.
 - Phrase checks are English and literal. They catch the common wording, not every rewording.
+- Nothing checks the rules for figures yet. `check` measures the distance between controls, not how heavy one
+  is beside a number, so a person has to look.
 - Color difference is computed with a simulation of full deficiency. No person with a color vision
   deficiency has tried the marks, and nobody has been timed using this design.
