@@ -35,6 +35,11 @@ def provenance_record(item):
             'inputs': [item['source']], **shared}
 
 
+def settled(record):
+    """Whether a person or a source gave this value, and not a mapping."""
+    return bool(record) and record['kind'] in {'source', 'chosen'} and 'mapping' not in record
+
+
 def assign(document, path, value):
     keys = [part.replace('~1', '/').replace('~0', '~') for part in path.split('/')[1:]]
     owner = document
@@ -202,8 +207,8 @@ def apply(library, workspace, corpus, draft_id):
             held['stand_in'], number = f'{STAND_IN}-{number}', number + 1
     # Start from the ingest treatment so a withdrawn mapping leaves nothing behind.
     for path, before in list(held['baseline'].items()):
-        record = provenance.get(path, {})
-        if record.get('kind') in {'source', 'chosen'} and 'mapping' not in record and record != before['provenance']:
+        record = record_at(provenance, path)
+        if settled(record) and record != before['provenance']:
             del held['baseline'][path]  # Supplied or chosen since the last apply; it is the treatment now.
             continue
         if before['value'] is None:
@@ -218,10 +223,13 @@ def apply(library, workspace, corpus, draft_id):
     placed, missing, ties = placements(mappings, Tokens(working['style']), vocabulary)
     applied = []
     for path, item in placed.items():
-        if (record_at(provenance, path) or {}).get('kind') == 'source':
-            continue  # A fixed input (a supplied value or a Kinbase standard) already owns this value.
+        record = record_at(provenance, path)
         found, value = location(working, path)
-        held['baseline'].setdefault(path, {'value': value if found == path else None, 'provenance': record_at(provenance, path)})
+        # A fixed input (a supplied value or a Kinbase standard) or a person's choice already owns
+        # this value. A choice above an absent value chose nothing here.
+        if settled(record) and (found == path or record['kind'] == 'source'):
+            continue
+        held['baseline'].setdefault(path, {'value': value if found == path else None, 'provenance': record})
         assign(working, path, '{' + item['subject'] + '}')
         provenance[path] = provenance_record(item)
         applied.append({'pointer': path, 'subject': item['subject'], 'standing': item['status']})
@@ -335,6 +343,19 @@ def mapped_uses(document, tokens, mappings, vocabulary):
             yield use, item, problems
 
 
+def unmet(document, tokens, mappings, vocabulary):
+    """Each treatment that a mapping names and that holds a value the mapping didn't supply."""
+    for path, item in placements(mappings, tokens, vocabulary)[0].items():
+        found, value = location(document, path)
+        _, group, role, emphasis, prop = (path.split('/') + [None])[:5]
+        # A mapping for another role or emphasis only stands in here, except the one default surface.
+        names = group != 'roles' or prop == 'surface' or all(
+            item['meaning'].get(member, here) == here for member, here in (('role', role), ('emphasis', emphasis)))
+        alias = ALIAS.fullmatch(value) if isinstance(value, str) else None
+        if found == path and names and not (alias and item['subject'] in chain(tokens, alias[1])):
+            yield path, value, item
+
+
 def check(library, workspace, language_id, corpus):
     """The meaning gate: a certified contract that is broken is a violation; anything
     of lower standing is advisory coverage, labelled with that standing."""
@@ -343,17 +364,18 @@ def check(library, workspace, language_id, corpus):
     mappings = effective(workspace, vocabulary, corpus)
     tokens = Tokens(document.get('style', {}))
     file = f'languages/{language_id}/working.json'
-    findings, standing = [], {}
+    findings, standing, broken = [], {}, []
     for use, item, problems in mapped_uses(document, tokens, mappings, vocabulary):
-        subject = item['subject']
-        standing[subject] = item['status']
+        standing[item['subject']] = item['status']
+        broken += [(use['pointer'], '{' + use['reference'] + '}', item, problem) for problem in problems]
+    broken += [(path, value, item, 'is mapped to this treatment, which holds another value')
+               for path, value, item in unmet(document, tokens, mappings, vocabulary)]
+    for path, value, item, problem in broken:
         by = (f'certified by {item["authority"]} for scope {item["scope"]}' if item['status'] == 'certified' else
               'a local choice, not certified' if item['status'] == 'chosen' else 'a heuristic candidate, not certified')
-        for problem in problems:
-            findings.append(Finding('violation' if item['status'] == 'certified' else 'coverage', 'meaning-contract', file,
-                                    use['pointer'], '{' + use['reference'] + '}',
-                                    'a use that honours the mapping of ' + subject,
-                                    f'{subject} {problem}; the mapping is {by}').to_dict())
+        findings.append(Finding('violation' if item['status'] == 'certified' else 'coverage', 'meaning-contract', file,
+                                path, value, 'a use that honours the mapping of ' + item['subject'],
+                                f'{item["subject"]} {problem}; the mapping is {by}').to_dict())
     uncertified = sorted(subject for subject, status in standing.items() if status != 'certified')
     if uncertified:
         findings.append(Finding('coverage', 'meaning-uncertified', file, '/roles', len(uncertified), 'certified mappings',
