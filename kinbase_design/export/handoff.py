@@ -132,6 +132,8 @@ def local_branch(record,bundle):
     if existing:raise ValueError('Local branch already exists: '+branch)
     git(site,'worktree','add','-b',branch,str(worktree),'HEAD')
     try:
+        # An earlier hand-off that the site merged may have left contract files that this version doesn't have.
+        git(worktree,'--literal-pathspecs','rm','-r','-q','--ignore-unmatch','--',record['target_dir']+'/'+contract.FOLDER)
         target=inside(worktree,record['target_dir'])
         for name in record['export_files']:
             output=inside(target,name);output.parent.mkdir(parents=True,exist_ok=True)
