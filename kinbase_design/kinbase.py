@@ -158,67 +158,112 @@ def direction_statement(reference):
     return json.dumps({'kinbase-design':{'direction':reference}})
 
 
+# Every reason that an answer can hold. Its sentence is made from these words, never from stored ones.
+UNKNOWN={
+    'unreachable':'Kinbase could not be reached, so this version may or may not be signed off.',
+    'unverified':'Kinbase did not confirm that its repository is verified, so this version may or may not be signed off.',
+    'no-direction-key':'No direction key is configured for Kinbase.',
+    'malformed-record':'The recorded sign-off is malformed, so this version may or may not be signed off.',
+    'record-of-another-version':'The recorded sign-off is for another version, so this version may or may not be signed off.',
+    'record-without-evidence':'The recorded sign-off does not follow from its facts, so this version may or may not be signed off.'}
+NOT_COUNTED={
+    'conflict':'Kinbase reports a conflict',
+    'not-current':'Kinbase does not say that the fact is current',
+    'untrusted':'Kinbase says that the fact is not trusted',
+    'trust-not-stated':'Kinbase does not say that the fact is trusted',
+    'outside-scope':'the fact is for another scope',
+    'not-authoritative':'the fact is a suggestion',
+    'not-signed-form':'the statement is not in the signed form',
+    'another-language':'the fact names another language'}
+
+
 def signed_direction(fact):
     """The version that a direction fact signs off, or None and the reason why it doesn't count."""
-    if fact['application']!='Current direction':return None,fact['application']
-    if fact['trusted'] is not True:return None,'Kinbase does not say that the fact is trusted'
-    statement=fact['current'].get('statement')
+    current=fact['current']
+    if fact['application']!='Current direction':
+        return None,('conflict' if fact['state']=='conflict' else 'not-current' if fact['state']!='current' else
+                     'untrusted' if fact['trusted'] is False else 'outside-scope' if current.get('scope')!=fact['scope'] else
+                     'not-authoritative')
+    if fact['trusted'] is not True:return None,'trust-not-stated'
+    statement=current.get('statement')
     match=SIGNED_DIRECTION.fullmatch(statement) if isinstance(statement,str) else None
-    return (match[1],None) if match else (None,'the statement is not in the signed form')
+    return (match[1],None) if match else (None,'not-signed-form')
+
+
+def scope_name(entry):
+    """A scope in a sentence. One that isn't a plain word is quoted and inert, so it can't pass for part of the sentence."""
+    name=entry['scope']
+    if re.fullmatch(r'[\w.:/-]+',name):return 'scope '+name
+    return 'scope "'+re.sub(r'[^\w .,:/-]',lambda match:'\\u%04x'%ord(match[0]),name)+'"'
+
+
+def sign_off_answer(reference,facts,reasons):
+    """The only place that gives a state or its sentence: both follow from the facts that count and why others don't."""
+    named=lambda entries:', '.join(scope_name(f)+' (fact '+(f['fact_id'] or 'without a usable id')+')' for f in entries)
+    exact=[f for f in facts if f['language']==reference];other=[f for f in facts if f['language']!=reference]
+    conflicts=', '.join(scope_name(r) for r in reasons if r['reason']=='conflict')
+    unknown=[UNKNOWN[r['reason']] for r in reasons if r['reason'] in UNKNOWN]
+    if unknown:state,message='unknown',unknown[0]
+    elif exact:state,message='signed-off','Exactly this version is signed off for '+named(exact)+(
+        ', and another version for '+named(other) if other else '')+(
+        ', and Kinbase reports a conflict for '+conflicts if conflicts else '')+'.'
+    elif conflicts:state,message='conflict','Kinbase reports a conflict about the direction for '+conflicts+'.'
+    elif other:state,message='other-version','Another version of this language is signed off for '+named(other)+'.'
+    elif reasons:state,message='not-signed','No direction fact counts as a sign-off of this version ('+'; '.join(
+        scope_name(r)+': '+NOT_COUNTED[r['reason']] for r in reasons)+').'
+    else:state,message='not-signed','Kinbase has no current direction fact.'
+    return {'state':state,'language':reference,'facts':facts,'reasons':reasons,'message':message}
+
+
+def unknown_sign_off(reference,reason):
+    return sign_off_answer(reference,[],[{'scope':None,'key':None,'reason':reason}])
 
 
 def sign_off(library,reference,snapshot=None):
     """Report whether exactly this version was signed off. It decides nothing and stops nothing."""
     snapshot=status(library) if snapshot is None else snapshot
-    verified=snapshot.get('verified') is True  # Nothing counts from a repository that Kinbase doesn't vouch for.
-    directions=sorted((f for f in snapshot['facts'] if verified and f['kind']=='direction'),key=lambda f:(f['scope'],f['key']))
+    if not snapshot['connected']:return unknown_sign_off(reference,'unreachable')
+    # Nothing counts from a repository that Kinbase doesn't vouch for.
+    if snapshot.get('verified') is not True:return unknown_sign_off(reference,'unverified')
+    directions=sorted((f for f in snapshot['facts'] if f['kind']=='direction'),key=lambda f:(f['scope'],f['key']))
+    if not directions:return unknown_sign_off(reference,'no-direction-key')
     facts=[];reasons=[];language_id=reference.partition('@')[0]
     for fact in directions:
-        if not isinstance(fact['current'],dict):continue
+        if not isinstance(fact['current'],dict) and fact['state']!='conflict':continue
         signed,reason=signed_direction(fact)
         if signed and signed.partition('@')[0]==language_id:
             fact_id=fact['current'].get('fact_id')
             facts.append({'scope':fact['scope'],'key':fact['key'],'language':signed,
                           'fact_id':fact_id if isinstance(fact_id,str) and FACT_ID.fullmatch(fact_id) else None})
-        else:reasons.append('scope '+fact['scope']+': '+(reason or 'the fact names another language'))
-    named=lambda entries:', '.join('scope '+f['scope']+' (fact '+(f['fact_id'] or 'without a usable id')+')' for f in entries)
-    exact=[f for f in facts if f['language']==reference];other=[f for f in facts if f['language']!=reference]
-    conflicts=[f['scope'] for f in directions if f['state']=='conflict']
-    if not snapshot['connected']:state,message='unknown','Kinbase could not be reached, so this version may or may not be signed off.'
-    elif not verified:state,message='unknown','Kinbase did not confirm that its repository is verified, so this version may or may not be signed off.'
-    elif not directions:state,message='unknown','No direction key is configured for Kinbase.'
-    elif exact:state,message='signed-off','Exactly this version is signed off for '+named(exact)+(
-        ', and another version for '+named(other) if other else '')+(
-        ', and Kinbase reports a conflict for scope '+', '.join(conflicts) if conflicts else '')+'.'
-    elif conflicts:state,message='conflict','Kinbase reports a conflict about the direction for scope '+', '.join(conflicts)+'.'
-    elif other:state,message='other-version','Another version of this language is signed off for '+named(other)+'.'
-    elif reasons:state,message='not-signed','No direction fact counts as a sign-off of this version ('+'; '.join(reasons)+').'
-    else:state,message='not-signed','Kinbase has no current direction fact.'
-    return {'state':state,'language':reference,'facts':facts,'message':' '.join(message.split())}
+        else:reasons.append({'scope':fact['scope'],'key':fact['key'],'reason':reason or 'another-language'})
+    return sign_off_answer(reference,facts,reasons)
 
 
 def recorded_sign_off(answer,reference):
-    """The answer that a hand-off holds, or unknown and why if it can't speak for exactly this version."""
+    """The answer that a hand-off's facts and reasons give, or unknown and why if they can't speak for this version.
+
+    The stored sentence is never read, because it could say something else than the state.
+    """
     if answer is None:return None
     text=lambda value:isinstance(value,str) and value!=''
     fact=lambda value:(isinstance(value,dict) and set(value)=={'scope','key','fact_id','language'} and
                        text(value['scope']) and text(value['key']) and
                        (value['fact_id'] is None or isinstance(value['fact_id'],str) and FACT_ID.fullmatch(value['fact_id'])) and
                        isinstance(value['language'],str) and re.fullmatch(VERSION,value['language']))
-    # The message goes into a task file, so it is one line of text that can be written out.
-    if not (isinstance(answer,dict) and set(answer)=={'state','language','facts','message'} and
+    reason=lambda value:(isinstance(value,dict) and set(value)=={'scope','key','reason'} and isinstance(value['reason'],str) and
+                         (value['reason'] in NOT_COUNTED and text(value['scope']) and text(value['key']) or
+                          value['reason'] in UNKNOWN and value['scope'] is None and value['key'] is None))
+    if not (isinstance(answer,dict) and set(answer)=={'state','language','facts','reasons','message'} and
             isinstance(answer['language'],str) and isinstance(answer['facts'],list) and all(map(fact,answer['facts'])) and
-            text(answer['message']) and answer['message']==' '.join(answer['message'].split()) and
-            not re.search('[\ud800-\udfff]',answer['message'])):problem='is malformed'
-    elif answer['language']!=reference:problem='is for another version'
-    else:
-        named={f['language'] for f in answer['facts']};language_id=reference.partition('@')[0]
-        states=(('signed-off',) if reference in named else ('conflict','other-version') if named else
-                ('conflict','not-signed','unknown'))
-        if answer['state'] in states and all(n.partition('@')[0]==language_id for n in named):return answer
-        problem='does not follow from its facts'
-    return {'state':'unknown','language':reference,'facts':[],
-            'message':'The recorded sign-off '+problem+', so this version may or may not be signed off.'}
+            isinstance(answer['reasons'],list) and all(map(reason,answer['reasons']))):
+        return unknown_sign_off(reference,'malformed-record')
+    if answer['language']!=reference:return unknown_sign_off(reference,'record-of-another-version')
+    checked=sign_off_answer(reference,answer['facts'],answer['reasons'])
+    entries=[(e['scope'],e['key']) for e in answer['facts']+answer['reasons']]
+    if (answer['state']!=checked['state'] or len(set(entries))!=len(entries) or (None,None) in entries and len(entries)>1 or
+            any(f['language'].partition('@')[0]!=reference.partition('@')[0] for f in answer['facts'])):
+        return unknown_sign_off(reference,'record-without-evidence')
+    return checked
 
 
 def fact_provenance(fact,member,name):

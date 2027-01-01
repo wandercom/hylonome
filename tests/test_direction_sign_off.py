@@ -98,7 +98,7 @@ def arrange(library, seam, situation, reference):
 
 
 def assert_answer(answer, state, reference, facts=()):
-    assert set(answer) == {"state", "language", "facts", "message"}
+    assert set(answer) == {"state", "language", "facts", "reasons", "message"}
     assert (answer["state"], answer["language"], answer["facts"]) == (state, reference, list(facts))
     message = answer["message"]
     assert isinstance(message, str) and message == message.strip() and message.endswith(".")

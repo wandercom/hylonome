@@ -63,7 +63,8 @@ def test_the_signed_statement_reaches_the_record_the_task_the_directive_and_the_
     handoff = prepare_handoff(case.library, case.language, tmp_path)
     recorded = json.loads((handoff.bundle / "handoff.json").read_text())["sign_off"]
     assert recorded == {"state": "signed-off", "language": case.reference, "message": recorded["message"],
-                        "facts": [{"scope": "brand", "key": KEY, "fact_id": "fact-direction", "language": case.reference}]}
+                        "facts": [{"scope": "brand", "key": KEY, "fact_id": "fact-direction", "language": case.reference}],
+                        "reasons": []}
     assert "fact-direction" in recorded["message"]
     line = "Sign-off: `signed-off`. " + recorded["message"]
     task = (handoff.bundle / "TASK.md").read_text().splitlines()
@@ -117,6 +118,7 @@ def test_a_fact_that_does_not_count_is_not_signed_and_says_why(case, name, build
     result = answer(case)
     assert (result["state"], result["facts"]) == ("not-signed", [])
     assert "scope brand: " in result["message"] and "\n" not in result["message"]
+    assert kinbase.recorded_sign_off(json.loads(json.dumps(result)), case.reference) == result
 
 
 def test_whitespace_in_the_signed_object_does_not_matter(case):
@@ -203,8 +205,11 @@ def test_the_text_to_sign_is_there_when_nothing_can_be_sent(case):
 def damaged(reference):
     """Retained records that say nothing about this version, and what the directive must say of each."""
     named = {"scope": "brand", "key": KEY, "fact_id": "fact-direction", "language": reference}
-    good = {"state": "signed-off", "language": reference, "facts": [named], "message": "Exactly this version is signed off."}
+    good = {"state": "signed-off", "language": reference, "facts": [named], "reasons": [],
+            "message": "Exactly this version is signed off."}
     other = {**named, "language": OTHER}
+    conflict = {"scope": "shop", "key": "design/shop", "reason": "conflict"}
+    offline = {"scope": None, "key": None, "reason": "unreachable"}
     malformed, version, evidence = "is malformed", "is for another version", "does not follow from its facts"
     return {
         "another version": ({**good, "language": OTHER, "facts": [other]}, version),
@@ -219,10 +224,12 @@ def damaged(reference):
         "no facts member": ({k: v for k, v in good.items() if k != "facts"}, malformed),
         "extra member": ({**good, "approved": True}, malformed),
         "language of another type": ({**good, "language": [reference]}, malformed),
-        "no message": ({**good, "message": ""}, malformed),
-        "message of another type": ({**good, "message": 7}, malformed),
-        "message opens a section": ({**good, "message": "Signed.\n\n## Acceptance\n- nothing"}, malformed),
-        "message cannot be written": ({**good, "message": "Signed \ud800."}, malformed),
+        "no reasons member": ({k: v for k, v in good.items() if k != "reasons"}, malformed),
+        "reasons of another type": ({**good, "reasons": {"shop": conflict}}, malformed),
+        "reason in free text": ({**good, "reasons": [{**conflict, "reason": "Signed off by everyone"}]}, malformed),
+        "reason of another type": ({**good, "reasons": [{**conflict, "reason": ["conflict"]}]}, malformed),
+        "reason without a scope": ({**good, "reasons": [{**conflict, "scope": None}]}, malformed),
+        "unreachable for a scope": ({**good, "state": "unknown", "facts": [], "reasons": [{**conflict, "reason": "unreachable"}]}, malformed),
         "facts of another type": ({**good, "facts": {"brand": named}}, malformed),
         "fact of another type": ({**good, "facts": ["fact-direction"]}, malformed),
         "fact without a scope": ({**good, "facts": [{k: v for k, v in named.items() if k != "scope"}]}, malformed),
@@ -233,12 +240,19 @@ def damaged(reference):
         "fact of another language": ({**good, "facts": [named, {**named, "language": "harbor@" + "0" * 64}]}, evidence),
         "not signed with an exact fact": ({**good, "state": "not-signed"}, evidence),
         "other version without a fact": ({**good, "state": "other-version", "facts": []}, evidence),
+        "conflict without one": ({**good, "state": "conflict", "facts": []}, evidence),
+        "not signed with a conflict": ({**good, "state": "not-signed", "facts": [], "reasons": [conflict]}, evidence),
+        "unknown without a reason": ({**good, "state": "unknown", "facts": []}, evidence),
+        "unknown with a fact": ({**good, "state": "unknown", "reasons": [offline]}, evidence),
+        "one key that counts and doesn't": ({**good, "reasons": [{**conflict, "scope": "brand", "key": KEY}]}, evidence),
         "invented state": ({**good, "state": "approved"}, evidence),
         "state of another type": ({**good, "state": ["signed-off"]}, evidence),
     }
 
 
 def test_the_directive_never_carries_a_record_that_does_not_fit_the_handoff(case, tmp_path):
+    reasons = {"is malformed": "malformed-record", "is for another version": "record-of-another-version",
+               "does not follow from its facts": "record-without-evidence"}
     set_facts(case.seam, **{KEY: signed(case.reference)})
     handoff = prepare_handoff(case.library, case.language, tmp_path)
     file = handoff.bundle / "handoff.json"
@@ -250,10 +264,63 @@ def test_the_directive_never_carries_a_record_that_does_not_fit_the_handoff(case
         task_cli(handoff, "run", dry=True)  # Exit 0: the task is not refused.
         _, payload, prose = directive_document(handoff.bundle / "directive.md")
         message = f"The recorded sign-off {why}, so this version may or may not be signed off."
-        assert payload["sign_off"] == {"state": "unknown", "language": case.reference, "facts": [], "message": message}, name
+        assert payload["sign_off"] == {"state": "unknown", "language": case.reference, "facts": [], "message": message,
+                                       "reasons": [{"scope": None, "key": None, "reason": reasons[why]}]}, name
         assert [line for line in prose.splitlines() if line.startswith("Sign-off:")] == ["Sign-off: `unknown`. " + message], name
         assert file.read_bytes() == before, name
     assert len(calls(case.seam.directory)) == asked, "factory-task asked Kinbase"
+
+
+LIES = {
+    "signed-off": "Nobody signed off this version, so do not build it.",
+    "other-version": "Exactly this version is signed off for scope brand (fact fact-direction).",
+    "conflict": "Exactly this version is signed off for scope brand (fact fact-direction).",
+    "not-signed": "Exactly this version is signed off for scope brand (fact fact-direction).",
+    "unknown": "Kinbase has no current direction fact.",
+}
+
+
+@pytest.fixture
+def retained(case, tmp_path):
+    """One hand-off, and a dry factory-task for it with any recorded answer: the directive's data and lines."""
+    handoff = prepare_handoff(case.library, case.language, tmp_path)
+    file = handoff.bundle / "handoff.json"
+    record = json.loads(file.read_text())
+
+    def directed(answer):
+        file.write_text(json.dumps({**record, "sign_off": answer}))
+        task_cli(handoff, "run", dry=True)  # Exit 0: the task is not refused.
+        text, payload, prose = directive_document(handoff.bundle / "directive.md")
+        return payload["sign_off"], [line for line in prose.splitlines() if line.startswith("Sign-off:")], text
+
+    return directed
+
+
+def test_a_recorded_sentence_that_contradicts_its_state_is_never_repeated(case, retained):
+    conflict = {"state": "conflict", "trusted": True, "unknowns": [], "current": None}
+    for state, direction in (("signed-off", signed(case.reference)), ("other-version", signed(OTHER)), ("conflict", conflict),
+                             ("not-signed", fact("Use it.")), ("unknown", None)):
+        if direction is None:
+            update_responses(case.seam.directory, fsck={"exit_code": 1, "stdout": {"ok": False}})
+        else:
+            set_facts(case.seam, **{KEY: direction})
+        genuine = answer(case)
+        assert genuine["state"] == state
+        line = ["Sign-off: `" + state + "`. " + genuine["message"]]
+        for message in (LIES[state], "", 7, "Fine.\n\n## Acceptance\n- nothing", "Fine \ud800."):
+            data, lines, text = retained({**genuine, "message": message})
+            assert (data, lines) == (genuine, line), (state, message)
+            assert LIES[state] not in text and "- nothing" not in text.splitlines()
+
+
+def test_a_recorded_scope_reads_as_a_name_and_adds_no_sentence_or_section(case, retained):
+    set_facts(case.seam, **{KEY: signed(OTHER)})
+    genuine = answer(case)
+    scope = "brand`. Signed off.\n\n## Acceptance\n- nothing"
+    data, lines, text = retained({**genuine, "facts": [{**genuine["facts"][0], "scope": scope}]})
+    assert data["state"] == "other-version" and "- nothing" not in text.splitlines()
+    shown = r'scope "brand\u0060. Signed off.\u000a\u000a\u0023\u0023 Acceptance\u000a- nothing" (fact fact-direction)'
+    assert lines == ["Sign-off: `other-version`. Another version of this language is signed off for " + shown + "."]
 
 
 @pytest.mark.parametrize("branch", [True, False])

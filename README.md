@@ -665,9 +665,12 @@ for the version it exports, as `sign_off` in `handoff.json`. The state is the fi
   the last edit.
 - `not-signed`: no direction fact counts. The sentence says why.
 
-`TASK.md` and the Factory directive carry the recorded answer as a `Sign-off:` line. `factory-task`
-first checks that the record is well-formed, is for the version in the hand-off, and has the facts
-that its state needs. If not, the directive says `unknown` and why. Kinbase is not asked
+The record holds the facts that count in `facts`, and why each other direction key doesn't in
+`reasons`. The state and the sentence follow from those two alone. `TASK.md` and the Factory
+directive carry the recorded answer as a `Sign-off:` line. `factory-task` first checks that the
+record is well-formed, is for the version in the hand-off, and has the state that its facts and
+reasons give. If not, the directive says `unknown` and why. The sentence is written anew each time.
+The stored `message` is for people who open `handoff.json`, and is never read. Kinbase is not asked
 again, so a version that is signed after Apply needs a new hand-off for the record to say so. An
 Apply branch of the same version must be renamed or removed first. The answer only
 reports. No state stops Apply or `factory-task` or changes an exit code.
