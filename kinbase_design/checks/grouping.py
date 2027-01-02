@@ -1,7 +1,10 @@
 """Stable review identities and lossless grouping of rendered observations."""
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
+from ..config import MAX_JSON_BYTES
 from .math import effective_background
 
 
@@ -70,6 +73,20 @@ def observation_context(node):
     return {'surface': layers, 'over_image': node.get('overImage', False)}
 
 
+_site_splits: ContextVar[list[dict] | None] = ContextVar('site_splits', default=None)
+
+
+@contextmanager
+def site_grouping():
+    """Keep inventory scopes distinct and collect the groups this splits."""
+    splits = []
+    token = _site_splits.set(splits)
+    try:
+        yield splits
+    finally:
+        _site_splits.reset(token)
+
+
 def group_rendered(findings):
     """One review item per semantic issue, retaining locations and varied evidence.
 
@@ -80,17 +97,29 @@ def group_rendered(findings):
     """
     groups = {}
     evidence_keys = {}
+    splits = _site_splits.get()
+    by_issue = {}
     for original in findings:
         finding = deepcopy(original)
         context = finding.pop('_context', None)
-        key = json.dumps([finding['type'], finding['rule'], finding.get('target'),
-                          context, finding.get('exception')], sort_keys=True)
+        exception = finding.get('exception')
+        issue = json.dumps([finding['type'], finding['rule'], finding.get('target'),
+                            context, exception], sort_keys=True)
+        scope = None
+        if splits is not None and finding['type'] in {'violation', 'missing'} and not exception:
+            # verify.excepted checks only the first finding in each group.
+            measured = finding.get('measured')
+            value = measured.get('value') if isinstance(measured, dict) else None
+            scope = json.dumps([finding['page'], value], sort_keys=True)
+        key = issue, scope
         occurrence = {field: finding[field] for field in ('page', 'width', 'screenshot')}
         evidence = {field: value for field, value in finding.items()
                     if field not in {'page', 'width', 'screenshot', 'occurrences'}}
         if finding['rule']=='word-break':
             evidence.update(occurrence)
         if key not in groups:
+            if scope is not None:
+                by_issue.setdefault(issue, []).append(finding)
             finding['occurrences'] = []
             finding['evidence'] = []
             groups[key] = finding
@@ -115,7 +144,54 @@ def group_rendered(findings):
     for group in groups.values():
         if len(group['evidence']) == 1:
             del group['evidence']
+    if splits is not None:
+        for scoped in by_issue.values():
+            if len(scoped) > 1:
+                splits.extend(scoped)
     return list(groups.values())
+
+
+def share_site_observations(findings, summary, splits):
+    """Store repeated large source values once, after grouping the site's evidence.
+
+    A page-level finding can cite the entire language. On split findings and
+    their evidence, observed may be {"$ref": "#/summary/observations/N"}.
+    This keeps the exact value in the report even for a pinned language.
+    The parent prepends static findings, so indices into findings aren't stable.
+    """
+    if not splits:
+        return
+    # Keep ordinary reports inline. Reserve half the write budget for nesting,
+    # checked pages, static findings and exceptions added by the parent.
+    remaining = MAX_JSON_BYTES // 2
+    for record in (summary, *findings):
+        remaining -= len(json.dumps(record, ensure_ascii=False, indent=2).encode())
+        if remaining < 0:
+            break
+    else:
+        return
+
+    copies = {}
+    for group in splits:
+        for item in (group, *group.get('evidence', [])):
+            if 'observed' not in item or 'file' not in item or 'pointer' not in item:
+                continue
+            value = json.dumps(item['observed'], sort_keys=True, ensure_ascii=False).encode()
+            # Keep small observations inline. Sharing even two copies must
+            # save more than the indented references and summary container cost.
+            if len(value) < 256:
+                continue
+            key = (item['file'], item['pointer'], value)
+            copies.setdefault(key, []).append(item)
+    shared = []
+    for items in copies.values():
+        if len(items) > 1:
+            ref = f'#/summary/observations/{len(shared)}'
+            shared.append(items[0]['observed'])
+            for item in items:
+                item['observed'] = {'$ref': ref}
+    if shared:
+        summary['observations'] = shared
 
 
 def screenshots(finding):
